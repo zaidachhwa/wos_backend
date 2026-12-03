@@ -342,26 +342,61 @@ export const setEvaluation = async (doc, criterionKey, input, actor) => {
 
   const existing = (doc.evaluations || []).find((e) => e.criterionKey === criterionKey);
   const before = existing
-    ? { ratingKey: existing.ratingKey, overridePct: existing.overridePct, comment: existing.comment, periodRatings: (existing.periodRatings || []).map((r) => ({ ...(r.toObject ? r.toObject() : r) })) }
+    ? {
+        ratingKey: existing.ratingKey,
+        overridePct: existing.overridePct,
+        comment: existing.comment,
+        periodRatings: (existing.periodRatings || []).map((r) => ({ ...(r.toObject ? r.toObject() : r) })),
+        feedbacks: (existing.feedbacks || []).map((f) => ({ ...(f.toObject ? f.toObject() : f) })),
+      }
     : null;
   const entry = existing || { criterionKey };
 
-  if (criterion.type === "manual" && isPeriodic(criterion) && input.periodStart !== undefined) {
-    // Rate one period (week / fortnight / day) of the appraisal month.
+  const isMultiFeedbackInput = criterion.type === "manual" && !isPeriodic(criterion) && Array.isArray(input.feedbacks);
+  const isPeriodInput = criterion.type === "manual" && isPeriodic(criterion) && input.periodStart !== undefined;
+  if (isPeriodInput) {
+    // Rate and/or remark one period (week / fortnight / day) of the appraisal month.
     const period = getExpectedPeriodsForMonth(criterion.frequency, doc.month).find((p) => p.startDate === input.periodStart);
     if (!period) throw new AppraisalError(`That ${criterion.frequency} period isn't part of ${doc.month}`);
     if (input.ratingKey !== null && input.ratingKey !== undefined && !(criterion.ratingOptions || []).some((o) => o.key === input.ratingKey)) {
       throw new AppraisalError("Invalid rating option for this criterion");
     }
+    const existingPeriod = (entry.periodRatings || []).find((r) => r.startDate === period.startDate);
+    const nextRatingKey = input.ratingKey !== undefined ? (input.ratingKey || null) : (existingPeriod?.ratingKey ?? null);
+    const nextComment = input.comment !== undefined ? String(input.comment || "").slice(0, 2000) : (existingPeriod?.comment || "");
     const list = (entry.periodRatings || []).filter((r) => r.startDate !== period.startDate);
-    if (input.ratingKey) list.push({ startDate: period.startDate, endDate: period.endDate, label: period.label, ratingKey: input.ratingKey });
+    if (nextRatingKey || nextComment.trim()) {
+      list.push({
+        startDate: period.startDate,
+        endDate: period.endDate,
+        label: period.label,
+        ratingKey: nextRatingKey,
+        comment: nextComment,
+      });
+    }
     entry.periodRatings = list.sort((a, b) => a.startDate.localeCompare(b.startDate));
+  } else if (isMultiFeedbackInput) {
+    const validKeys = new Set((criterion.ratingOptions || []).map((o) => o.key));
+    const cleaned = [];
+    for (const raw of input.feedbacks.slice(0, 100)) {
+      const ratingKey = raw?.ratingKey ? String(raw.ratingKey) : null;
+      if (ratingKey && !validKeys.has(ratingKey)) {
+        throw new AppraisalError("Invalid rating option for this criterion");
+      }
+      const label = String(raw?.label || "").trim().slice(0, 120);
+      const comment = String(raw?.comment || "").slice(0, 2000);
+      if (!ratingKey && !label && !comment.trim()) continue;
+      cleaned.push({ label, ratingKey, comment });
+    }
+    entry.feedbacks = cleaned;
+    entry.ratingKey = cleaned.length === 1 ? cleaned[0].ratingKey : null;
   } else if (criterion.type === "manual") {
     if (input.ratingKey !== undefined) {
       if (input.ratingKey !== null && !(criterion.ratingOptions || []).some((o) => o.key === input.ratingKey)) {
         throw new AppraisalError("Invalid rating option for this criterion");
       }
       entry.ratingKey = input.ratingKey;
+      entry.feedbacks = [];
     }
   }
   if (criterion.type === "hybrid" && input.overridePct !== undefined) {
@@ -377,7 +412,7 @@ export const setEvaluation = async (doc, criterionKey, input, actor) => {
       entry.overrideReason = reason.slice(0, 1000);
     }
   }
-  if (input.comment !== undefined) entry.comment = String(input.comment || "").slice(0, 2000);
+  if (!isPeriodInput && !isMultiFeedbackInput && input.comment !== undefined) entry.comment = String(input.comment || "").slice(0, 2000);
   entry.updatedBy = actor._id;
   entry.updatedAt = new Date();
 
@@ -386,7 +421,7 @@ export const setEvaluation = async (doc, criterionKey, input, actor) => {
   doc.markModified("evaluations");
   await doc.save();
 
-  const after = { ratingKey: entry.ratingKey ?? null, overridePct: entry.overridePct ?? null, comment: entry.comment || "", periodRatings: entry.periodRatings || [] };
+  const after = { ratingKey: entry.ratingKey ?? null, overridePct: entry.overridePct ?? null, comment: entry.comment || "", periodRatings: entry.periodRatings || [], feedbacks: entry.feedbacks || [] };
   await audit({
     actor,
     action: criterion.type === "hybrid" && input.overridePct !== undefined ? "override_set" : "rating_set",

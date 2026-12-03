@@ -573,3 +573,84 @@ describe("department-specific criteria", () => {
     assert.equal(await weightOf("lead"), tc.weightage);
   });
 });
+
+describe("per-week remarks and user summary", () => {
+  test("HR marks weekly criteria with separate remarks per week and employee sees them in /my", async () => {
+    const disc = await AppraisalCriterion.findOne({ key: "discipline" });
+    assert.ok(disc);
+    const prevFreq = disc.frequency;
+    await AppraisalCriterion.updateOne({ _id: disc._id }, { $set: { frequency: "weekly" } });
+
+    try {
+      const currentMonth = istMonthOf();
+      const open = await call(() => api.get(`/appraisals/employee/${users.john._id}/month/${currentMonth}`, as("hr")));
+      assert.equal(open.status, 200, open.data?.message);
+      const appraisal = open.data.data.appraisal;
+      const entry = appraisal.entries.find((e) => e.criterionKey === "discipline");
+      assert.ok(entry?.periods?.length >= 2, "expected weekly periods");
+      const [w1, w2] = entry.periods;
+
+      const r1 = await call(() =>
+        api.patch(
+          `/appraisals/${appraisal._id}/evaluations/discipline`,
+          { periodStart: w1.startDate, ratingKey: "excellent", comment: "Week 1 strong start" },
+          as("hr")
+        )
+      );
+      assert.equal(r1.status, 200, r1.data?.message);
+
+      const r2 = await call(() =>
+        api.patch(
+          `/appraisals/${appraisal._id}/evaluations/discipline`,
+          { periodStart: w2.startDate, ratingKey: "poor", comment: "Week 2 missed check-ins" },
+          as("hr")
+        )
+      );
+      assert.equal(r2.status, 200, r2.data?.message);
+
+      const updatedPeriods = r2.data.data.appraisal.entries.find((e) => e.criterionKey === "discipline").periods;
+      assert.equal(updatedPeriods[0].comment, "Week 1 strong start");
+      assert.equal(updatedPeriods[1].comment, "Week 2 missed check-ins");
+
+      const mine = await call(() => api.get("/appraisals/my", as("john")));
+      assert.equal(mine.status, 200, mine.data?.message);
+      const { summary } = mine.data.data;
+      assert.equal(summary.current.month, currentMonth);
+      assert.ok(summary.current.remarks.some((r) => r.periodLabel && r.comment === "Week 1 strong start"));
+      assert.ok(summary.current.remarks.some((r) => r.periodLabel && r.comment === "Week 2 missed check-ins"));
+      assert.ok(summary.allMonths.averageScore !== null);
+    } finally {
+      await AppraisalCriterion.updateOne({ _id: disc._id }, { $set: { frequency: prevFreq || "monthly" } });
+    }
+  });
+
+  test("HR records multiple feedbacks on a monthly criterion and average is computed and visible", async () => {
+    const currentMonth = istMonthOf();
+    const open = await call(() => api.get(`/appraisals/employee/${users.lead._id}/month/${currentMonth}`, as("hr")));
+    assert.equal(open.status, 200, open.data?.message);
+    const appraisal = open.data.data.appraisal;
+
+    const r = await call(() =>
+      api.patch(
+        `/appraisals/${appraisal._id}/evaluations/helping_nature`,
+        {
+          feedbacks: [
+            { label: "John", ratingKey: "excellent", comment: "Always helps" },
+            { label: "Sara", ratingKey: "poor", comment: "Needs more availability" },
+          ],
+        },
+        as("hr")
+      )
+    );
+    assert.equal(r.status, 200, r.data?.message);
+    const entry = r.data.data.appraisal.entries.find((e) => e.criterionKey === "helping_nature");
+    assert.equal(entry.feedbacks.length, 2);
+    assert.equal(entry.ratingLabel, "Avg of 2 feedbacks");
+    assert.equal(entry.performancePct, 66.67);
+
+    const mine = await call(() => api.get("/appraisals/my", as("lead")));
+    assert.equal(mine.status, 200, mine.data?.message);
+    assert.ok(mine.data.data.summary.current.remarks.some((x) => x.periodLabel === "John" && x.comment === "Always helps"));
+    assert.ok(mine.data.data.summary.current.remarks.some((x) => x.periodLabel === "Sara" && x.comment === "Needs more availability"));
+  });
+});

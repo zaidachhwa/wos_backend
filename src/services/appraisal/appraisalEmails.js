@@ -37,10 +37,24 @@ export const buildAppraisalEmail = (appraisal, employeeName) => {
   const areas = band.showImprovementAreas ? appraisal.improvementAreas || [] : [];
   const link = `${appUrl()}/appraisal/${appraisal._id}`;
   const rows = (appraisal.entries || [])
-    .map(
-      (e) =>
-        `<tr><td style="padding:4px 12px 4px ${e.parentKey ? "16px" : "0"};">${e.parentKey ? "↳ " : ""}${esc(e.name)}</td><td style="padding:4px 0;text-align:right;">${roundDisplay(e.score)} / ${roundDisplay(e.maxScore)}${e.ratingLabel ? ` (${esc(e.ratingLabel)})` : ""}</td></tr>`
-    )
+    .map((e) => {
+      const mainRow = `<tr><td style="padding:4px 12px 4px ${e.parentKey ? "16px" : "0"};">${e.parentKey ? "↳ " : ""}${esc(e.name)}</td><td style="padding:4px 0;text-align:right;">${roundDisplay(e.score)} / ${roundDisplay(e.maxScore)}${e.ratingLabel ? ` (${esc(e.ratingLabel)})` : ""}</td></tr>`;
+      const periodRows = (e.periods || [])
+        .filter((p) => p.ratingLabel || p.comment)
+        .map(
+          (p) =>
+            `<tr><td style="padding:2px 12px 2px ${e.parentKey ? "28px" : "12px"};font-size:12px;color:#6f6b63;">${esc(p.label?.split(" (")[0] || p.startDate)}${p.comment ? ` — ${esc(p.comment)}` : ""}</td><td style="padding:2px 0;text-align:right;font-size:12px;color:#6f6b63;">${p.ratingLabel ? `${esc(p.ratingLabel)} (${roundDisplay(p.pct)}%)` : "—"}</td></tr>`
+        )
+        .join("");
+      const feedbackRows = (e.feedbacks || [])
+        .filter((f) => f.ratingLabel || f.comment)
+        .map(
+          (f, idx) =>
+            `<tr><td style="padding:2px 12px 2px ${e.parentKey ? "28px" : "12px"};font-size:12px;color:#6f6b63;">${esc(f.label || `Feedback ${idx + 1}`)}${f.comment ? ` — ${esc(f.comment)}` : ""}</td><td style="padding:2px 0;text-align:right;font-size:12px;color:#6f6b63;">${f.ratingLabel ? `${esc(f.ratingLabel)} (${roundDisplay(f.pct)}%)` : "—"}</td></tr>`
+        )
+        .join("");
+      return mainRow + periodRows + feedbackRows;
+    })
     .join("");
 
   const fmtDateOnly = (d) => d ? new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : null;

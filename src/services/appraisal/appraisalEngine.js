@@ -186,7 +186,8 @@ const scorePeriodicRating = (criterion, evaluation, month, base) => {
   base.source = "HR evaluation";
   base.frequency = criterion.frequency;
   base.periods = getExpectedPeriodsForMonth(criterion.frequency, month).map((p) => {
-    const option = optionByKey.get(ratedByStart.get(p.startDate)?.ratingKey);
+    const saved = ratedByStart.get(p.startDate);
+    const option = optionByKey.get(saved?.ratingKey);
     return {
       startDate: p.startDate,
       endDate: p.endDate,
@@ -194,10 +195,14 @@ const scorePeriodicRating = (criterion, evaluation, month, base) => {
       ratingKey: option?.key || null,
       ratingLabel: option?.label || null,
       pct: option ? roundStore(clamp(Number(option.pct), 0, 100)) : null,
+      comment: saved?.comment || "",
     };
   });
   const rated = base.periods.filter((p) => p.pct !== null);
-  for (const p of base.periods) base.steps.push(`${p.label}: ${p.ratingLabel ? `${p.ratingLabel} = ${pctStr(p.pct)}` : "not rated"}`);
+  for (const p of base.periods) {
+    const ratingPart = p.ratingLabel ? `${p.ratingLabel} = ${pctStr(p.pct)}` : "not rated";
+    base.steps.push(`${p.label}: ${ratingPart}${p.comment ? ` — "${p.comment}"` : ""}`);
+  }
   base.complete = rated.length === base.periods.length && rated.length > 0;
   if (!rated.length) {
     base.steps.push("Not rated yet");
@@ -210,6 +215,48 @@ const scorePeriodicRating = (criterion, evaluation, month, base) => {
     `Average = (${rated.map((p) => fmt(p.pct)).join(" + ")}) / ${rated.length} = ${pctStr(base.performancePct)}`,
     `Score = ${fmt(weight)} × ${pctStr(base.performancePct)} = ${fmt(base.score)} / ${fmt(weight)}`
   );
+  return base;
+};
+
+const scoreMultiFeedbackRating = (criterion, evaluation, base) => {
+  const weight = base.weightage;
+  const optionByKey = new Map((criterion.ratingOptions || []).map((o) => [o.key, o]));
+  base.source = "HR evaluation";
+  base.feedbacks = (evaluation.feedbacks || []).map((f, i) => {
+    const option = optionByKey.get(f.ratingKey);
+    return {
+      id: f._id ? String(f._id) : String(i),
+      label: f.label || "",
+      ratingKey: option?.key || null,
+      ratingLabel: option?.label || null,
+      pct: option ? roundStore(clamp(Number(option.pct), 0, 100)) : null,
+      comment: f.comment || "",
+    };
+  });
+  const rated = base.feedbacks.filter((f) => f.pct !== null);
+  base.feedbacks.forEach((f, i) => {
+    const who = f.label || `Feedback ${i + 1}`;
+    const ratingPart = f.ratingLabel ? `${f.ratingLabel} = ${pctStr(f.pct)}` : "not rated";
+    base.steps.push(`${who}: ${ratingPart}${f.comment ? ` — "${f.comment}"` : ""}`);
+  });
+  base.complete = rated.length === base.feedbacks.length && rated.length > 0;
+  if (!rated.length) {
+    base.steps.push("Not rated yet");
+    return base;
+  }
+  base.performancePct = roundStore(rated.reduce((s, f) => s + f.pct, 0) / rated.length);
+  base.score = roundStore((weight * base.performancePct) / 100);
+  if (rated.length === 1 && base.feedbacks.length === 1) {
+    base.ratingKey = rated[0].ratingKey;
+    base.ratingLabel = rated[0].ratingLabel;
+    base.steps.push(`Score = ${fmt(weight)} × ${pctStr(base.performancePct)} = ${fmt(base.score)} / ${fmt(weight)}`);
+  } else {
+    base.ratingLabel = `Avg of ${rated.length} feedback${rated.length === 1 ? "" : "s"}`;
+    base.steps.push(
+      `Average = (${rated.map((f) => fmt(f.pct)).join(" + ")}) / ${rated.length} = ${pctStr(base.performancePct)}`,
+      `Score = ${fmt(weight)} × ${pctStr(base.performancePct)} = ${fmt(base.score)} / ${fmt(weight)}`
+    );
+  }
   return base;
 };
 
@@ -242,6 +289,8 @@ export const scoreCriterion = (criterion, metrics, evaluation = null, { month } 
   };
 
   if (criterion.scoringMethod === "rating" && month && isPeriodic(criterion)) return scorePeriodicRating(criterion, evaluation, month, base);
+
+  if (criterion.scoringMethod === "rating" && evaluation?.feedbacks?.length) return scoreMultiFeedbackRating(criterion, evaluation, base);
 
   if (criterion.scoringMethod === "rating") {
     const option = (criterion.ratingOptions || []).find((o) => o.key === evaluation?.ratingKey);

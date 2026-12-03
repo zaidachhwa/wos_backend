@@ -2,6 +2,15 @@ import mongoose from "mongoose";
 
 import { APPRAISAL_STATUSES, CRITERION_TYPES } from "../constants/appraisal.constants.js";
 
+const feedbackSchema = new mongoose.Schema(
+  {
+    label: { type: String, default: "" },
+    ratingKey: { type: String, default: null },
+    comment: { type: String, default: "" },
+  },
+  { _id: true }
+);
+
 // HR's per-criterion input: a rating (manual) or an adjustment (hybrid).
 // Keyed by criterion key, kept apart from the computed `entries` so a
 // recalculation never wipes what HR typed.
@@ -12,16 +21,20 @@ const evaluationSchema = new mongoose.Schema(
     overridePct: { type: Number, default: null, min: 0, max: 100 },
     overrideReason: { type: String, default: "" },
     comment: { type: String, default: "" },
-    // Daily/weekly/biweekly manual criteria: one rating per period of the month.
+    // Daily/weekly/biweekly manual criteria: one rating and optional remark per period of the month.
     periodRatings: [
       {
         _id: false,
         startDate: { type: String, required: true },
         endDate: { type: String, required: true },
         label: { type: String, default: "" },
-        ratingKey: { type: String, required: true },
+        ratingKey: { type: String, default: null },
+        comment: { type: String, default: "" },
       },
     ],
+    // Multiple feedbacks for a single manual criterion (e.g. team members
+    // rating a team lead); scored as the average of all rated items.
+    feedbacks: { type: [feedbackSchema], default: [] },
     updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
     updatedAt: { type: Date, default: null },
   },
@@ -63,6 +76,8 @@ const entrySchema = new mongoose.Schema(
     // Periodic manual criteria: frequency and each period's rating.
     frequency: { type: String, default: null },
     periods: { type: mongoose.Schema.Types.Mixed, default: undefined },
+    // Multi-feedback manual criteria: list of individual feedback ratings.
+    feedbacks: { type: mongoose.Schema.Types.Mixed, default: undefined },
   },
   { _id: false }
 );

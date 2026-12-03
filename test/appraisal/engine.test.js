@@ -17,6 +17,8 @@ import {
 import { DEFAULT_CRITERIA, DEFAULT_SETTINGS } from "../../src/services/appraisal/appraisalDefaults.js";
 import { monthDueForClose, monthPeriod, istMonthOf } from "../../src/services/appraisal/appraisalPeriod.js";
 import { roundDisplay, roundTo } from "../../src/services/appraisal/appraisalMath.js";
+import { sanitizeAppraisal } from "../../src/services/appraisal/appraisalAccess.js";
+import { buildMyAppraisalSummary } from "../../src/services/appraisal/myAppraisalSummary.js";
 
 const settings = DEFAULT_SETTINGS;
 const byKey = (key) => DEFAULT_CRITERIA.find((c) => c.key === key);
@@ -444,5 +446,223 @@ describe("weekly manual criteria are rated once per week", () => {
     const r = computeAppraisal({ criteria: [monthly], settings: DEFAULT_SETTINGS, metrics: {}, month: "2026-10", evaluations: [{ criterionKey: "punctuality", ratingKey: "poor" }] });
     assert.equal(r.entries[0].periods, undefined);
     assert.equal(r.entries[0].score, 25);
+  });
+
+  test("each week keeps its own independent remark alongside its rating and score", () => {
+    const r = computeAppraisal({
+      criteria: [weekly],
+      settings: DEFAULT_SETTINGS,
+      metrics: {},
+      month: "2026-10",
+      evaluations: [
+        {
+          criterionKey: "punctuality",
+          periodRatings: [
+            { startDate: "2026-10-05", ratingKey: "good", comment: "Always on time in week 1" },
+            { startDate: "2026-10-12", ratingKey: "poor", comment: "Missed standups twice in week 2" },
+          ],
+        },
+      ],
+    });
+    const e = r.entries[0];
+    assert.equal(e.periods[0].comment, "Always on time in week 1");
+    assert.equal(e.periods[0].pct, 100);
+    assert.equal(e.periods[1].comment, "Missed standups twice in week 2");
+    assert.equal(e.periods[1].pct, 25);
+    assert.equal(e.periods[2].comment, "");
+  });
+});
+
+describe("visibility and user summary", () => {
+  test("sanitizeAppraisal exposes weekly scores/remarks and manual comments to the employee while hiding working notes", () => {
+    const doc = {
+      _id: "a1",
+      month: "2026-10",
+      status: "finalized",
+      totalScore: 80,
+      hrInputs: { leaves: 1, lateMarks: 0, notes: "Internal HR note" },
+      evaluations: [{ criterionKey: "punctuality" }],
+      reopenHistory: [{ reason: "fix" }],
+      configSnapshot: { version: 1 },
+      missingInputs: [],
+      entries: [
+        {
+          criterionKey: "punctuality",
+          name: "Punctuality",
+          type: "manual",
+          group: "hr_evaluation",
+          weightage: 10,
+          ratingLabel: "2/4 rated",
+          performancePct: 62.5,
+          score: 6.25,
+          maxScore: 10,
+          comment: "Overall note",
+          overrideReason: "Secret override",
+          steps: ["step 1"],
+          periods: [
+            { startDate: "2026-10-05", endDate: "2026-10-10", label: "Week 1", ratingLabel: "Good", pct: 100, comment: "Week 1 remark" },
+            { startDate: "2026-10-12", endDate: "2026-10-17", label: "Week 2", ratingLabel: "Poor", pct: 25, comment: "Week 2 remark" },
+          ],
+        },
+      ],
+    };
+    const safe = sanitizeAppraisal(doc, { role: "member" });
+    assert.equal(safe.evaluations, undefined);
+    assert.equal(safe.hrInputs.notes, undefined);
+    assert.equal(safe.entries[0].steps, undefined);
+    assert.equal(safe.entries[0].overrideReason, undefined);
+    assert.equal(safe.entries[0].comment, "Overall note");
+    assert.equal(safe.entries[0].periods[0].comment, "Week 1 remark");
+    assert.equal(safe.entries[0].periods[0].pct, 100);
+    assert.equal(safe.entries[0].periods[1].comment, "Week 2 remark");
+    assert.equal(safe.entries[0].periods[1].pct, 25);
+  });
+
+  test("buildMyAppraisalSummary returns current month live score/pointers and all-months average/pointers", () => {
+    const finalized = [
+      {
+        _id: "f2",
+        month: "2026-11",
+        status: "finalized",
+        totalScore: 90,
+        baseScore: 90,
+        improvementAreas: [],
+        entries: [{ criterionKey: "punctuality", name: "Punctuality", type: "manual", score: 9, maxScore: 10, performancePct: 90, periods: [{ startDate: "2026-11-02", label: "Week 1", ratingLabel: "Good", pct: 100, comment: "Great Nov" }] }],
+      },
+      {
+        _id: "f1",
+        month: "2026-10",
+        status: "finalized",
+        totalScore: 70,
+        baseScore: 70,
+        improvementAreas: [{ criterionKey: "punctuality", name: "Punctuality", score: 5, maxScore: 10, performancePct: 50 }],
+        entries: [{ criterionKey: "punctuality", name: "Punctuality", type: "manual", score: 5, maxScore: 10, performancePct: 50, periods: [{ startDate: "2026-10-05", label: "Week 1", ratingLabel: "Average", pct: 50, comment: "Late in Oct" }] }],
+      },
+    ];
+    const current = {
+      _id: "c1",
+      month: "2026-12",
+      status: "in_progress",
+      totalScore: 50,
+      baseScore: 60,
+      directorAssessment: { score: null, comment: "" },
+      improvementAreas: [{ criterionKey: "punctuality", name: "Punctuality", score: 4, maxScore: 10, performancePct: 40 }],
+      entries: [{ criterionKey: "punctuality", name: "Punctuality", type: "manual", score: 4, maxScore: 10, performancePct: 40, periods: [{ startDate: "2026-12-07", label: "Week 1", ratingLabel: "Poor", pct: 25, comment: "Dec week 1 remark" }] }],
+    };
+
+    const s = buildMyAppraisalSummary({ currentMonth: "2026-12", finalizedDocs: finalized, currentDoc: current });
+    assert.equal(s.current.month, "2026-12");
+    assert.equal(s.current._id, null);
+    assert.equal(s.current.criteriaScore, 60);
+    assert.equal(s.current.directorPending, true);
+    assert.equal(s.current.remarks[0].comment, "Dec week 1 remark");
+    assert.equal(s.allMonths.basedOn, "finalized");
+    assert.equal(s.allMonths.averageScore, 80);
+    assert.equal(s.allMonths.improvementAreas[0].occurrences, 1);
+    assert.equal(s.allMonths.remarks.length, 3);
+    assert.equal(s.allMonths.criteriaAverages[0].avgPerformancePct, 70);
+
+    // Falls back to current month when no finalized appraisals exist yet
+    const firstMonth = buildMyAppraisalSummary({ currentMonth: "2026-12", finalizedDocs: [], currentDoc: current });
+    assert.equal(firstMonth.allMonths.basedOn, "current");
+    assert.equal(firstMonth.allMonths.averageScore, 50);
+    assert.equal(firstMonth.allMonths.improvementAreas.length, 1);
+  });
+});
+
+describe("multiple feedbacks for a single manual criterion", () => {
+  const feedbackCriterion = {
+    key: "team_feedback",
+    name: "Team Member Feedback",
+    type: "manual",
+    group: "hr_evaluation",
+    weightage: 20,
+    scoringMethod: "rating",
+    ratingOptions: [
+      { key: "poor", label: "Poor", pct: 25 },
+      { key: "average", label: "Average", pct: 50 },
+      { key: "good", label: "Good", pct: 100 },
+    ],
+  };
+
+  test("averages all rated feedbacks for the criterion", () => {
+    const r = computeAppraisal({
+      criteria: [feedbackCriterion],
+      settings: DEFAULT_SETTINGS,
+      metrics: {},
+      evaluations: [
+        {
+          criterionKey: "team_feedback",
+          feedbacks: [
+            { label: "Alice", ratingKey: "good", comment: "Very helpful" },
+            { label: "Bob", ratingKey: "average", comment: "Needs clearer deadlines" },
+            { label: "Cara", ratingKey: "poor", comment: "Rarely available" },
+          ],
+        },
+      ],
+    });
+    const e = r.entries[0];
+    assert.equal(e.feedbacks.length, 3);
+    assert.equal(roundDisplay(e.performancePct), 58.33);
+    assert.equal(roundDisplay(e.score), 11.67);
+    assert.equal(e.ratingLabel, "Avg of 3 feedbacks");
+    assert.equal(e.complete, true);
+  });
+
+  test("marks incomplete when a saved feedback item is missing a rating", () => {
+    const r = computeAppraisal({
+      criteria: [feedbackCriterion],
+      settings: DEFAULT_SETTINGS,
+      metrics: {},
+      evaluations: [
+        {
+          criterionKey: "team_feedback",
+          feedbacks: [
+            { label: "Alice", ratingKey: "good", comment: "" },
+            { label: "Bob", ratingKey: null, comment: "Pending rating" },
+          ],
+        },
+      ],
+    });
+    assert.equal(r.entries[0].complete, false);
+  });
+
+  test("sanitizeAppraisal and buildMyAppraisalSummary include multi-feedback entries", () => {
+    const raw = {
+      _id: "fb1",
+      month: "2026-12",
+      status: "in_progress",
+      totalScore: 50,
+      baseScore: 60,
+      directorAssessment: { score: null, comment: "" },
+      improvementAreas: [],
+      entries: [
+        {
+          criterionKey: "team_feedback",
+          name: "Team Member Feedback",
+          type: "manual",
+          group: "hr_evaluation",
+          weightage: 20,
+          ratingLabel: "Avg of 2 feedbacks",
+          performancePct: 75,
+          score: 15,
+          maxScore: 20,
+          steps: ["secret step"],
+          feedbacks: [
+            { id: "1", label: "Alice", ratingLabel: "Good", pct: 100, comment: "Great mentor" },
+            { id: "2", label: "Bob", ratingLabel: "Average", pct: 50, comment: "More 1:1s" },
+          ],
+        },
+      ],
+    };
+    const safe = sanitizeAppraisal(raw, { role: "manager" });
+    assert.equal(safe.entries[0].steps, undefined);
+    assert.equal(safe.entries[0].feedbacks.length, 2);
+    assert.equal(safe.entries[0].feedbacks[0].comment, "Great mentor");
+
+    const summary = buildMyAppraisalSummary({ currentMonth: "2026-12", finalizedDocs: [], currentDoc: safe });
+    assert.equal(summary.current.remarks.length, 2);
+    assert.equal(summary.current.remarks[0].periodLabel, "Alice");
+    assert.equal(summary.current.remarks[1].comment, "More 1:1s");
   });
 });

@@ -28,6 +28,7 @@ import { processEmailQueue, queueDueEmails, retryEmail } from "../services/appra
 import { closeMonth } from "../services/appraisal/appraisalScheduler.js";
 import { audit } from "../services/appraisal/appraisalAudit.js";
 import { maybeSendDirectorDeptReport } from "../services/appraisal/directorDeptReport.js";
+import { buildMyAppraisalSummary } from "../services/appraisal/myAppraisalSummary.js";
 
 const USER_FIELDS = "name email role designation department team isActive";
 const STALE_MS = 60 * 1000;
@@ -417,8 +418,45 @@ export const employeeHistory = async (req, res) => {
 
 export const myAppraisals = async (req, res) => {
   try {
-    const history = await historyFor(req.user._id, { role: "member" }); // own view: finalized only
-    return res.json({ success: true, message: "Appraisals fetched", data: { history } });
+    const currentMonth = istMonthOf();
+    const settings = await getSettings();
+    const rawFinalized = await EmployeeAppraisal.find({ user: req.user._id, status: "finalized" })
+      .select("month status totalScore baseScore convertedScore classification increment finalizedAt employeeSnapshot improvementAreas entries directorAssessment specialBonus hrInputs")
+      .sort({ month: -1 })
+      .lean();
+    const sanitizedFinalized = rawFinalized.map((d) => sanitizeAppraisal(d, { role: "member" }));
+    const history = sanitizedFinalized.map((d) => ({
+      _id: d._id,
+      month: d.month,
+      status: d.status,
+      totalScore: d.totalScore,
+      classification: d.classification,
+      increment: d.increment,
+      finalizedAt: d.finalizedAt,
+      employeeSnapshot: d.employeeSnapshot,
+    }));
+
+    let currentDoc = await EmployeeAppraisal.findOne({ user: req.user._id, month: currentMonth });
+    if (
+      !currentDoc &&
+      (settings.appraisedRoles || []).includes(req.user.role) &&
+      (!req.user.joinedAt || new Date(req.user.joinedAt) <= monthPeriod(currentMonth).endAt)
+    ) {
+      currentDoc = await getOrCreateDraft(req.user._id, currentMonth);
+    }
+    if (currentDoc && currentDoc.status !== "finalized" && (!currentDoc.calculatedAt || Date.now() - currentDoc.calculatedAt > STALE_MS)) {
+      await recalculateOne(currentDoc, { settings });
+    }
+    const sanitizedCurrent = currentDoc ? sanitizeAppraisal(currentDoc, { role: "member" }) : null;
+    if (sanitizedCurrent && sanitizedCurrent.status !== "finalized") sanitizedCurrent.increment = null;
+
+    const summary = buildMyAppraisalSummary({
+      currentMonth,
+      finalizedDocs: sanitizedFinalized,
+      currentDoc: sanitizedCurrent,
+    });
+
+    return res.json({ success: true, message: "Appraisals fetched", data: { history, summary } });
   } catch (error) {
     return handle(res, error);
   }
