@@ -352,33 +352,10 @@ export const setEvaluation = async (doc, criterionKey, input, actor) => {
     : null;
   const entry = existing || { criterionKey };
 
-  const isMultiFeedbackInput = criterion.type === "manual" && !isPeriodic(criterion) && Array.isArray(input.feedbacks);
-  const isPeriodInput = criterion.type === "manual" && isPeriodic(criterion) && input.periodStart !== undefined;
-  if (isPeriodInput) {
-    // Rate and/or remark one period (week / fortnight / day) of the appraisal month.
-    const period = getExpectedPeriodsForMonth(criterion.frequency, doc.month).find((p) => p.startDate === input.periodStart);
-    if (!period) throw new AppraisalError(`That ${criterion.frequency} period isn't part of ${doc.month}`);
-    if (input.ratingKey !== null && input.ratingKey !== undefined && !(criterion.ratingOptions || []).some((o) => o.key === input.ratingKey)) {
-      throw new AppraisalError("Invalid rating option for this criterion");
-    }
-    const existingPeriod = (entry.periodRatings || []).find((r) => r.startDate === period.startDate);
-    const nextRatingKey = input.ratingKey !== undefined ? (input.ratingKey || null) : (existingPeriod?.ratingKey ?? null);
-    const nextComment = input.comment !== undefined ? String(input.comment || "").slice(0, 2000) : (existingPeriod?.comment || "");
-    const list = (entry.periodRatings || []).filter((r) => r.startDate !== period.startDate);
-    if (nextRatingKey || nextComment.trim()) {
-      list.push({
-        startDate: period.startDate,
-        endDate: period.endDate,
-        label: period.label,
-        ratingKey: nextRatingKey,
-        comment: nextComment,
-      });
-    }
-    entry.periodRatings = list.sort((a, b) => a.startDate.localeCompare(b.startDate));
-  } else if (isMultiFeedbackInput) {
+  const cleanFeedbacks = (rawList) => {
     const validKeys = new Set((criterion.ratingOptions || []).map((o) => o.key));
     const cleaned = [];
-    for (const raw of input.feedbacks.slice(0, 100)) {
+    for (const raw of (rawList || []).slice(0, 100)) {
       const ratingKey = raw?.ratingKey ? String(raw.ratingKey) : null;
       if (ratingKey && !validKeys.has(ratingKey)) {
         throw new AppraisalError("Invalid rating option for this criterion");
@@ -388,6 +365,52 @@ export const setEvaluation = async (doc, criterionKey, input, actor) => {
       if (!ratingKey && !label && !comment.trim()) continue;
       cleaned.push({ label, ratingKey, comment });
     }
+    return cleaned;
+  };
+
+  const isMultiFeedbackInput = criterion.type === "manual" && !isPeriodic(criterion) && Array.isArray(input.feedbacks);
+  const isPeriodInput = criterion.type === "manual" && isPeriodic(criterion) && input.periodStart !== undefined;
+  if (isPeriodInput) {
+    // Rate and/or remark one period (week / fortnight / day) of the appraisal month,
+    // or save multiple feedbacks for that period.
+    const period = getExpectedPeriodsForMonth(criterion.frequency, doc.month).find((p) => p.startDate === input.periodStart);
+    if (!period) throw new AppraisalError(`That ${criterion.frequency} period isn't part of ${doc.month}`);
+    if (input.ratingKey !== null && input.ratingKey !== undefined && !(criterion.ratingOptions || []).some((o) => o.key === input.ratingKey)) {
+      throw new AppraisalError("Invalid rating option for this criterion");
+    }
+    const existingPeriod = (entry.periodRatings || []).find((r) => r.startDate === period.startDate);
+    const list = (entry.periodRatings || []).filter((r) => r.startDate !== period.startDate);
+    if (Array.isArray(input.feedbacks)) {
+      const cleaned = cleanFeedbacks(input.feedbacks);
+      const nextComment = input.comment !== undefined ? String(input.comment || "").slice(0, 2000) : (existingPeriod?.comment || "");
+      if (cleaned.length > 0 || nextComment.trim()) {
+        list.push({
+          startDate: period.startDate,
+          endDate: period.endDate,
+          label: period.label,
+          ratingKey: cleaned.length === 1 ? cleaned[0].ratingKey : null,
+          comment: nextComment,
+          feedbacks: cleaned,
+        });
+      }
+    } else {
+      const nextRatingKey = input.ratingKey !== undefined ? (input.ratingKey || null) : (existingPeriod?.ratingKey ?? null);
+      const nextComment = input.comment !== undefined ? String(input.comment || "").slice(0, 2000) : (existingPeriod?.comment || "");
+      const nextFeedbacks = input.ratingKey !== undefined ? [] : (existingPeriod?.feedbacks || []);
+      if (nextRatingKey || nextComment.trim() || nextFeedbacks.length > 0) {
+        list.push({
+          startDate: period.startDate,
+          endDate: period.endDate,
+          label: period.label,
+          ratingKey: nextRatingKey,
+          comment: nextComment,
+          feedbacks: nextFeedbacks,
+        });
+      }
+    }
+    entry.periodRatings = list.sort((a, b) => a.startDate.localeCompare(b.startDate));
+  } else if (isMultiFeedbackInput) {
+    const cleaned = cleanFeedbacks(input.feedbacks);
     entry.feedbacks = cleaned;
     entry.ratingKey = cleaned.length === 1 ? cleaned[0].ratingKey : null;
   } else if (criterion.type === "manual") {

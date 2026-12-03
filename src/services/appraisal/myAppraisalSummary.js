@@ -10,13 +10,32 @@ export const extractAppraisalRemarks = (doc) => {
   for (const entry of doc.entries || []) {
     if (entry.periods?.length) {
       for (const p of entry.periods) {
+        const weekLabel = p.label?.split(" (")[0] || p.startDate;
+        if (p.feedbacks?.length) {
+          p.feedbacks.forEach((f, idx) => {
+            if (!f.ratingLabel && !f.comment) return;
+            remarks.push({
+              month: doc.month,
+              status: doc.status,
+              criterionKey: entry.criterionKey,
+              criterionName: entry.name,
+              periodLabel: `${weekLabel} · ${f.label || `Feedback ${idx + 1}`}`,
+              startDate: `${p.startDate}-fb-${idx}`,
+              endDate: p.endDate,
+              ratingLabel: f.ratingLabel || null,
+              pct: f.pct ?? null,
+              comment: f.comment || "",
+            });
+          });
+          continue;
+        }
         if (!p.ratingLabel && !p.comment) continue;
         remarks.push({
           month: doc.month,
           status: doc.status,
           criterionKey: entry.criterionKey,
           criterionName: entry.name,
-          periodLabel: p.label?.split(" (")[0] || p.startDate,
+          periodLabel: weekLabel,
           startDate: p.startDate,
           endDate: p.endDate,
           ratingLabel: p.ratingLabel || null,

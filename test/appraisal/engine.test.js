@@ -665,4 +665,61 @@ describe("multiple feedbacks for a single manual criterion", () => {
     assert.equal(summary.current.remarks[0].periodLabel, "Alice");
     assert.equal(summary.current.remarks[1].comment, "More 1:1s");
   });
+
+  test("averages multiple feedbacks within each week and across rated weeks", () => {
+    const weeklyFeedback = {
+      key: "leave_policy",
+      name: "Following Leave Policy",
+      type: "manual",
+      frequency: "weekly",
+      weightage: 3.75,
+      scoringMethod: "rating",
+      ratingOptions: [
+        { key: "poor", label: "Poor", pct: 25 },
+        { key: "average", label: "Average", pct: 50 },
+        { key: "good", label: "Good", pct: 100 },
+      ],
+    };
+
+    const r = computeAppraisal({
+      criteria: [weeklyFeedback],
+      settings: DEFAULT_SETTINGS,
+      metrics: {},
+      month: "2026-12",
+      evaluations: [
+        {
+          criterionKey: "leave_policy",
+          periodRatings: [
+            {
+              startDate: "2026-12-07",
+              feedbacks: [
+                { label: "Member 1", ratingKey: "good", comment: "Follows policy" },
+                { label: "Member 2", ratingKey: "average", comment: "Late notice once" },
+                { label: "Member 3", ratingKey: "average", comment: "Average" },
+              ],
+            },
+            {
+              startDate: "2026-12-14",
+              ratingKey: "good",
+              comment: "Clean week",
+            },
+          ],
+        },
+      ],
+    });
+
+    const e = r.entries[0];
+    assert.equal(roundDisplay(e.periods[0].pct), 66.67);
+    assert.equal(e.periods[0].ratingLabel, "Avg of 3 feedbacks");
+    assert.equal(e.periods[0].feedbacks.length, 3);
+    assert.equal(roundDisplay(e.periods[1].pct), 100);
+    assert.equal(roundDisplay(e.performancePct), 83.33);
+    assert.equal(roundDisplay(e.score), 3.13);
+
+    const safe = sanitizeAppraisal({ _id: "x", month: "2026-12", status: "in_progress", totalScore: 83.34, entries: [e] }, { role: "manager" });
+    const summary = buildMyAppraisalSummary({ currentMonth: "2026-12", finalizedDocs: [], currentDoc: safe });
+    assert.equal(summary.current.remarks.length, 4);
+    assert.equal(summary.current.remarks[0].periodLabel, "Week 1 · Member 1");
+    assert.equal(summary.current.remarks[3].periodLabel, "Week 2");
+  });
 });

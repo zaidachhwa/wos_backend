@@ -653,4 +653,40 @@ describe("per-week remarks and user summary", () => {
     assert.ok(mine.data.data.summary.current.remarks.some((x) => x.periodLabel === "John" && x.comment === "Always helps"));
     assert.ok(mine.data.data.summary.current.remarks.some((x) => x.periodLabel === "Sara" && x.comment === "Needs more availability"));
   });
+
+  test("HR records multiple feedbacks for a single week and week score is averaged", async () => {
+    const disc = await AppraisalCriterion.findOne({ key: "discipline" });
+    const prevFreq = disc.frequency;
+    await AppraisalCriterion.updateOne({ _id: disc._id }, { $set: { frequency: "weekly" } });
+
+    try {
+      const currentMonth = istMonthOf();
+      const open = await call(() => api.get(`/appraisals/employee/${users.lead._id}/month/${currentMonth}`, as("hr")));
+      assert.equal(open.status, 200, open.data?.message);
+      const appraisal = open.data.data.appraisal;
+      const w1 = appraisal.entries.find((e) => e.criterionKey === "discipline").periods[0];
+
+      const r = await call(() =>
+        api.patch(
+          `/appraisals/${appraisal._id}/evaluations/discipline`,
+          {
+            periodStart: w1.startDate,
+            feedbacks: [
+              { label: "M1", ratingKey: "excellent", comment: "Good" },
+              { label: "M2", ratingKey: "average", comment: "Avg 1" },
+              { label: "M3", ratingKey: "average", comment: "Avg 2" },
+            ],
+          },
+          as("hr")
+        )
+      );
+      assert.equal(r.status, 200, r.data?.message);
+      const p0 = r.data.data.appraisal.entries.find((e) => e.criterionKey === "discipline").periods[0];
+      assert.equal(p0.feedbacks.length, 3);
+      assert.equal(p0.ratingLabel, "Avg of 3 feedbacks");
+      assert.equal(p0.pct, 77.78);
+    } finally {
+      await AppraisalCriterion.updateOne({ _id: disc._id }, { $set: { frequency: prevFreq || "monthly" } });
+    }
+  });
 });

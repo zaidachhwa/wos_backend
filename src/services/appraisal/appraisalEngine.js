@@ -179,6 +179,19 @@ export const applyScoringMethod = (method, value, params = {}) => {
 export const PERIODIC_FREQUENCIES = ["daily", "weekly", "biweekly"];
 export const isPeriodic = (criterion) => criterion?.type === "manual" && PERIODIC_FREQUENCIES.includes(criterion?.frequency);
 
+const mapFeedbackItems = (rawFeedbacks, optionByKey) =>
+  (rawFeedbacks || []).map((f, i) => {
+    const option = optionByKey.get(f.ratingKey);
+    return {
+      id: f._id ? String(f._id) : String(i),
+      label: f.label || "",
+      ratingKey: option?.key || null,
+      ratingLabel: option?.label || null,
+      pct: option ? roundStore(clamp(Number(option.pct), 0, 100)) : null,
+      comment: f.comment || "",
+    };
+  });
+
 const scorePeriodicRating = (criterion, evaluation, month, base) => {
   const weight = base.weightage;
   const optionByKey = new Map((criterion.ratingOptions || []).map((o) => [o.key, o]));
@@ -187,23 +200,58 @@ const scorePeriodicRating = (criterion, evaluation, month, base) => {
   base.frequency = criterion.frequency;
   base.periods = getExpectedPeriodsForMonth(criterion.frequency, month).map((p) => {
     const saved = ratedByStart.get(p.startDate);
+    if (saved?.feedbacks?.length) {
+      const feedbacks = mapFeedbackItems(saved.feedbacks, optionByKey);
+      const ratedFeedbacks = feedbacks.filter((f) => f.pct !== null);
+      const pct = ratedFeedbacks.length
+        ? roundStore(ratedFeedbacks.reduce((s, f) => s + f.pct, 0) / ratedFeedbacks.length)
+        : null;
+      const single = ratedFeedbacks.length === 1 && feedbacks.length === 1;
+      return {
+        startDate: p.startDate,
+        endDate: p.endDate,
+        label: p.label,
+        ratingKey: single ? ratedFeedbacks[0].ratingKey : null,
+        ratingLabel: single
+          ? ratedFeedbacks[0].ratingLabel
+          : ratedFeedbacks.length
+            ? `Avg of ${ratedFeedbacks.length} feedback${ratedFeedbacks.length === 1 ? "" : "s"}`
+            : null,
+        pct,
+        comment: saved?.comment || "",
+        feedbacks,
+        complete: ratedFeedbacks.length === feedbacks.length && ratedFeedbacks.length > 0,
+      };
+    }
     const option = optionByKey.get(saved?.ratingKey);
+    const pct = option ? roundStore(clamp(Number(option.pct), 0, 100)) : null;
     return {
       startDate: p.startDate,
       endDate: p.endDate,
       label: p.label,
       ratingKey: option?.key || null,
       ratingLabel: option?.label || null,
-      pct: option ? roundStore(clamp(Number(option.pct), 0, 100)) : null,
+      pct,
       comment: saved?.comment || "",
+      complete: pct !== null,
     };
   });
   const rated = base.periods.filter((p) => p.pct !== null);
   for (const p of base.periods) {
-    const ratingPart = p.ratingLabel ? `${p.ratingLabel} = ${pctStr(p.pct)}` : "not rated";
-    base.steps.push(`${p.label}: ${ratingPart}${p.comment ? ` — "${p.comment}"` : ""}`);
+    if (p.feedbacks?.length) {
+      const summary = p.ratingLabel ? `${p.ratingLabel} = ${pctStr(p.pct)}` : "not rated";
+      base.steps.push(`${p.label}: ${summary}`);
+      p.feedbacks.forEach((f, idx) => {
+        const who = f.label || `Feedback ${idx + 1}`;
+        const fRating = f.ratingLabel ? `${f.ratingLabel} = ${pctStr(f.pct)}` : "not rated";
+        base.steps.push(`  • ${who}: ${fRating}${f.comment ? ` — "${f.comment}"` : ""}`);
+      });
+    } else {
+      const ratingPart = p.ratingLabel ? `${p.ratingLabel} = ${pctStr(p.pct)}` : "not rated";
+      base.steps.push(`${p.label}: ${ratingPart}${p.comment ? ` — "${p.comment}"` : ""}`);
+    }
   }
-  base.complete = rated.length === base.periods.length && rated.length > 0;
+  base.complete = base.periods.length > 0 && base.periods.every((p) => p.complete);
   if (!rated.length) {
     base.steps.push("Not rated yet");
     return base;
@@ -222,17 +270,7 @@ const scoreMultiFeedbackRating = (criterion, evaluation, base) => {
   const weight = base.weightage;
   const optionByKey = new Map((criterion.ratingOptions || []).map((o) => [o.key, o]));
   base.source = "HR evaluation";
-  base.feedbacks = (evaluation.feedbacks || []).map((f, i) => {
-    const option = optionByKey.get(f.ratingKey);
-    return {
-      id: f._id ? String(f._id) : String(i),
-      label: f.label || "",
-      ratingKey: option?.key || null,
-      ratingLabel: option?.label || null,
-      pct: option ? roundStore(clamp(Number(option.pct), 0, 100)) : null,
-      comment: f.comment || "",
-    };
-  });
+  base.feedbacks = mapFeedbackItems(evaluation.feedbacks, optionByKey);
   const rated = base.feedbacks.filter((f) => f.pct !== null);
   base.feedbacks.forEach((f, i) => {
     const who = f.label || `Feedback ${i + 1}`;

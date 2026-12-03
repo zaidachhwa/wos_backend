@@ -21,7 +21,8 @@ const evaluationSchema = new mongoose.Schema(
     overridePct: { type: Number, default: null, min: 0, max: 100 },
     overrideReason: { type: String, default: "" },
     comment: { type: String, default: "" },
-    // Daily/weekly/biweekly manual criteria: one rating and optional remark per period of the month.
+    // Daily/weekly/biweekly manual criteria: one rating and optional remark per period of the month,
+    // or multiple feedbacks averaged per period.
     periodRatings: [
       {
         _id: false,
@@ -30,6 +31,7 @@ const evaluationSchema = new mongoose.Schema(
         label: { type: String, default: "" },
         ratingKey: { type: String, default: null },
         comment: { type: String, default: "" },
+        feedbacks: { type: [feedbackSchema], default: [] },
       },
     ],
     // Multiple feedbacks for a single manual criterion (e.g. team members
