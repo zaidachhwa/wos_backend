@@ -1,6 +1,6 @@
 import { CRITERION_TYPES, METRICS, SCORING_METHODS, EVALUATION_FREQUENCIES } from "../../constants/appraisal.constants.js";
 import { clamp, roundDisplay, roundStore, roundTo, toHundredths } from "./appraisalMath.js";
-import { getExpectedPeriodsForMonth } from "./performancePeriod.js";
+import { getExpectedPeriodsForMonth, getPeriodBounds } from "./performancePeriod.js";
 
 // The centralized, configuration-driven appraisal calculator. Pure: no DB,
 // no clock — it takes criteria + settings + collected metrics + HR input and
@@ -179,32 +179,65 @@ export const applyScoringMethod = (method, value, params = {}) => {
 export const PERIODIC_FREQUENCIES = ["daily", "weekly", "biweekly"];
 export const isPeriodic = (criterion) => criterion?.type === "manual" && PERIODIC_FREQUENCIES.includes(criterion?.frequency);
 
-const scorePeriodicRating = (criterion, evaluation, month, base) => {
+// Weeks HR marked the employee absent (each week's Monday, "YYYY-MM-DD").
+// A period counts as absent when every working week in it is absent: the
+// week itself, the week a day falls in, or both weeks of a fortnight.
+const weeksOfPeriod = (frequency, period, month) => {
+  if (frequency === "weekly") return [period.startDate];
+  if (frequency === "daily") return [getPeriodBounds("weekly", period.startDate).startDate];
+  return getExpectedPeriodsForMonth("weekly", month)
+    .filter((w) => w.startDate >= period.startDate && w.startDate <= period.endDate)
+    .map((w) => w.startDate);
+};
+const isAbsentPeriod = (frequency, period, month, absentWeeks) => {
+  if (!absentWeeks?.size) return false;
+  const weeks = weeksOfPeriod(frequency, period, month);
+  return weeks.length > 0 && weeks.every((w) => absentWeeks.has(w));
+};
+
+const scorePeriodicRating = (criterion, evaluation, month, base, absentWeeks) => {
   const weight = base.weightage;
   const optionByKey = new Map((criterion.ratingOptions || []).map((o) => [o.key, o]));
   const ratedByStart = new Map((evaluation?.periodRatings || []).map((r) => [r.startDate, r]));
   base.source = "HR evaluation";
   base.frequency = criterion.frequency;
   base.periods = getExpectedPeriodsForMonth(criterion.frequency, month).map((p) => {
-    const option = optionByKey.get(ratedByStart.get(p.startDate)?.ratingKey);
+    const absent = isAbsentPeriod(criterion.frequency, p, month, absentWeeks);
+    // A rating given before the week was marked absent is ignored: absence wins.
+    const option = absent ? null : optionByKey.get(ratedByStart.get(p.startDate)?.ratingKey);
     return {
       startDate: p.startDate,
       endDate: p.endDate,
       label: p.label,
+      absent,
       ratingKey: option?.key || null,
       ratingLabel: option?.label || null,
       pct: option ? roundStore(clamp(Number(option.pct), 0, 100)) : null,
     };
   });
-  const rated = base.periods.filter((p) => p.pct !== null);
-  for (const p of base.periods) base.steps.push(`${p.label}: ${p.ratingLabel ? `${p.ratingLabel} = ${pctStr(p.pct)}` : "not rated"}`);
-  base.complete = rated.length === base.periods.length && rated.length > 0;
+  const counted = base.periods.filter((p) => !p.absent);
+  const rated = counted.filter((p) => p.pct !== null);
+  for (const p of base.periods) {
+    base.steps.push(`${p.label}: ${p.absent ? "absent — not counted" : p.ratingLabel ? `${p.ratingLabel} = ${pctStr(p.pct)}` : "not rated"}`);
+  }
+  if (!counted.length) {
+    // Absent the whole month: nothing to judge, so this criterion's
+    // weightage is left out of the 100 (see computeAppraisal).
+    base.excluded = true;
+    base.maxScore = 0;
+    base.complete = true;
+    base.ratingLabel = "Absent all month";
+    base.steps.push(`Absent in every period — weightage ${fmt(weight)}% left out of the total`);
+    return base;
+  }
+  base.complete = rated.length === counted.length;
   if (!rated.length) {
     base.steps.push("Not rated yet");
     return base;
   }
+  const absentCount = base.periods.length - counted.length;
   base.performancePct = roundStore(rated.reduce((s, p) => s + p.pct, 0) / rated.length);
-  base.ratingLabel = `${rated.length}/${base.periods.length} rated`;
+  base.ratingLabel = `${rated.length}/${counted.length} rated${absentCount ? ` · ${absentCount} absent` : ""}`;
   base.score = roundStore((weight * base.performancePct) / 100);
   base.steps.push(
     `Average = (${rated.map((p) => fmt(p.pct)).join(" + ")}) / ${rated.length} = ${pctStr(base.performancePct)}`,
@@ -213,7 +246,7 @@ const scorePeriodicRating = (criterion, evaluation, month, base) => {
   return base;
 };
 
-export const scoreCriterion = (criterion, metrics, evaluation = null, { month } = {}) => {
+export const scoreCriterion = (criterion, metrics, evaluation = null, { month, absentWeeks } = {}) => {
   const weight = Number(criterion.weightage);
   const base = {
     criterionKey: criterion.key,
@@ -241,7 +274,7 @@ export const scoreCriterion = (criterion, metrics, evaluation = null, { month } 
     steps: [`Weightage: ${fmt(weight)}%`],
   };
 
-  if (criterion.scoringMethod === "rating" && month && isPeriodic(criterion)) return scorePeriodicRating(criterion, evaluation, month, base);
+  if (criterion.scoringMethod === "rating" && month && isPeriodic(criterion)) return scorePeriodicRating(criterion, evaluation, month, base, absentWeeks);
 
   if (criterion.scoringMethod === "rating") {
     const option = (criterion.ratingOptions || []).find((o) => o.key === evaluation?.ratingKey);
@@ -348,12 +381,22 @@ const idStr = (v) => (v === null || v === undefined ? "" : String(v?._id || v));
 //   Poor/Good/Good/Good → 0.94 + 3.75 + 3.75 + 3.75 = 12.19 / 15
 const scoreWithSubCriteria = (main, subs, metrics, evalByKey, opts) => {
   const weight = Number(main.weightage);
-  const subTotal = subs.reduce((s, c) => s + Number(c.weightage || 0), 0);
-  const subEntries = subs.map((c) => {
-    const share = subTotal > 0 ? (weight * Number(c.weightage || 0)) / subTotal : weight / subs.length;
-    const entry = scoreCriterion({ ...c, weightage: roundStore(share) }, metrics, evalByKey.get(c.key), opts);
-    return { ...entry, group: main.group || entry.group, parentKey: main.key };
-  });
+  // Shares the main criterion's points among `pool`; subs outside it get 0.
+  const scoreSubs = (pool) => {
+    const subTotal = pool.reduce((s, c) => s + Number(c.weightage || 0), 0);
+    return subs.map((c) => {
+      const share = !pool.includes(c) ? 0 : subTotal > 0 ? (weight * Number(c.weightage || 0)) / subTotal : weight / pool.length;
+      const entry = scoreCriterion({ ...c, weightage: roundStore(share) }, metrics, evalByKey.get(c.key), opts);
+      return { ...entry, group: main.group || entry.group, parentKey: main.key };
+    });
+  };
+  let subEntries = scoreSubs(subs);
+  // A sub-criterion the employee was absent for all month hands its share
+  // of the main criterion's points to the others.
+  const present = subs.filter((c, i) => !subEntries[i].excluded);
+  if (present.length && present.length < subs.length) subEntries = scoreSubs(present);
+  const allAbsent = present.length === 0;
+  const shared = subEntries.filter((e) => !e.excluded).length;
   const score = roundStore(subEntries.reduce((s, e) => s + (e.score || 0), 0));
   const complete = subEntries.every((e) => e.complete);
   return [
@@ -362,11 +405,14 @@ const scoreWithSubCriteria = (main, subs, metrics, evalByKey, opts) => {
       source: "Sum of sub-criteria",
       hasSubCriteria: true,
       score,
-      maxScore: weight,
-      performancePct: complete && weight > 0 ? roundStore((score / weight) * 100) : null,
+      maxScore: allAbsent ? 0 : weight,
+      ...(allAbsent ? { excluded: true, ratingLabel: "Absent all month" } : {}),
+      performancePct: !allAbsent && complete && weight > 0 ? roundStore((score / weight) * 100) : null,
       complete,
       steps: [
-        `Weightage: ${fmt(weight)}% — shared by ${subEntries.length} sub-criteria`,
+        allAbsent
+          ? `Weightage: ${fmt(weight)}% — absent in every period, left out of the total`
+          : `Weightage: ${fmt(weight)}% — shared by ${shared} sub-criteria${shared < subEntries.length ? ` (${subEntries.length - shared} absent all month)` : ""}`,
         ...subEntries.map((e) => `${e.name}: ${fmt(e.score)} / ${fmt(e.maxScore)}${e.ratingLabel ? ` (${e.ratingLabel})` : e.complete ? "" : " (not rated)"}`),
         `Score = ${subEntries.map((e) => fmt(e.score)).join(" + ")} = ${fmt(score)} / ${fmt(weight)}`,
       ],
@@ -379,8 +425,8 @@ const scoreWithSubCriteria = (main, subs, metrics, evalByKey, opts) => {
 // under a main criterion that scores from them they roll up into it (see
 // scoreWithSubCriteria) and the entries carry `parentKey`; otherwise (main
 // rated directly, inactive or not applicable) they are left out.
-export const computeAppraisal = ({ criteria, settings, metrics, evaluations = [], month = null }) => {
-  const opts = { month };
+export const computeAppraisal = ({ criteria, settings, metrics, evaluations = [], month = null, absentWeeks = [] }) => {
+  const opts = { month, absentWeeks: new Set(absentWeeks || []) };
   const evalByKey = new Map(evaluations.map((e) => [e.criterionKey, e]));
   const subsByParent = new Map();
   for (const c of criteria) {
@@ -398,14 +444,21 @@ export const computeAppraisal = ({ criteria, settings, metrics, evaluations = []
   }
   const topLevel = entries.filter((e) => !e.parentKey);
   const rawTotal = topLevel.reduce((sum, e) => sum + (e.score || 0), 0);
-  const totalScore = roundStore(clamp(rawTotal, 0, 100));
+  // Criteria left out for a month-long absence don't count towards the 100:
+  // the remaining criteria are scaled up to fill it.
+  //   e.g. weights 70 + 30, absent all month for the 30 → 63 / 70 → 90 / 100
+  const fullWeight = topLevel.reduce((sum, e) => sum + Number(e.weightage || 0), 0);
+  const countedWeight = topLevel.reduce((sum, e) => sum + (e.excluded ? 0 : Number(e.weightage || 0)), 0);
+  const rescaled = countedWeight > 0 && countedWeight < fullWeight;
+  const totalScore = roundStore(clamp(rescaled ? (rawTotal * fullWeight) / countedWeight : rawTotal, 0, 100));
   // Name the sub-criteria still to rate, not the main criterion they roll into.
   const missingInputs = entries.filter((e) => !e.complete && !e.hasSubCriteria).map((e) => e.name);
   return {
     entries,
     totalScore,
+    absenceAdjustment: rescaled ? { rawTotal: roundStore(rawTotal), countedWeight: roundStore(countedWeight), fullWeight: roundStore(fullWeight) } : null,
     classification: classify(totalScore, settings?.classifications, settings?.classificationDecimals ?? 0),
-    improvementAreas: identifyImprovementAreas(entries.filter((e) => !e.hasSubCriteria), settings?.improvementRule),
+    improvementAreas: identifyImprovementAreas(entries.filter((e) => !e.hasSubCriteria && !e.excluded), settings?.improvementRule),
     missingInputs,
     complete: missingInputs.length === 0,
   };

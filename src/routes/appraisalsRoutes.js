@@ -24,6 +24,7 @@ import {
   openEmployeeMonth,
   recalculateAppraisal,
   updateAppraisalHrInputs,
+  updateAbsentWeeks,
   updateEvaluation,
   submit,
   finalize,
@@ -102,6 +103,7 @@ router.get("/:id", getAppraisal);
 router.get("/:id/audit", manage, appraisalAudit);
 router.post("/:id/recalculate", manage, recalculateAppraisal);
 router.patch("/:id/hr-inputs", manage, updateAppraisalHrInputs);
+router.patch("/:id/absent-weeks", manage, updateAbsentWeeks);
 router.patch("/:id/evaluations/:criterionKey", manage, updateEvaluation);
 router.patch("/:id/director-assessment", authorize(...DIRECTOR_SCORE_ROLES), updateDirectorAssessment);
 router.patch("/:id/special-bonus", authorize(...BONUS_ROLES), updateSpecialBonus);

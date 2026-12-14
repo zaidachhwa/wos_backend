@@ -439,6 +439,59 @@ describe("weekly manual criteria are rated once per week", () => {
     assert.ok(full.complete);
   });
 
+  test("absent weeks are left out of the average and don't block completion", () => {
+    // Weeks 5, 12, 19, 26 Oct; absent 12th; rated week 12 earlier (ignored).
+    const r = computeAppraisal({
+      criteria: [weekly],
+      settings: DEFAULT_SETTINGS,
+      metrics: {},
+      month: "2026-10",
+      absentWeeks: ["2026-10-12"],
+      evaluations: [{ criterionKey: "punctuality", periodRatings: ["05", "12", "19", "26"].map((d) => ({ startDate: `2026-10-${d}`, ratingKey: d === "12" ? "poor" : "good" })) }],
+    });
+    const e = r.entries[0];
+    assert.equal(e.periods.filter((p) => p.absent).length, 1);
+    assert.equal(e.performancePct, 100);
+    assert.equal(e.score, 100);
+    assert.equal(e.ratingLabel, "3/3 rated · 1 absent");
+    assert.ok(r.complete);
+    assert.equal(r.totalScore, 100);
+    assert.equal(r.absenceAdjustment, null);
+  });
+
+  test("a criterion absent all month drops out and the rest scale to 100", () => {
+    const other = { key: "quality", name: "Quality", type: "manual", weightage: 70, scoringMethod: "rating", ratingOptions: weekly.ratingOptions };
+    const r = computeAppraisal({
+      criteria: [{ ...weekly, weightage: 30 }, other],
+      settings: DEFAULT_SETTINGS,
+      metrics: {},
+      month: "2026-10",
+      absentWeeks: ["2026-10-05", "2026-10-12", "2026-10-19", "2026-10-26"],
+      evaluations: [{ criterionKey: "quality", ratingKey: "poor" }],
+    });
+    const weeklyEntry = r.entries.find((e) => e.criterionKey === "punctuality");
+    assert.equal(weeklyEntry.excluded, true);
+    assert.equal(weeklyEntry.maxScore, 0);
+    assert.ok(r.complete);
+    // 70 × 25% = 17.5 of 70 → 25 of 100
+    assert.equal(r.totalScore, 25);
+    assert.deepEqual(r.absenceAdjustment, { rawTotal: 17.5, countedWeight: 70, fullWeight: 100 });
+  });
+
+  test("daily and biweekly periods follow the absent weeks", () => {
+    const daily = { ...weekly, frequency: "daily" };
+    const d = computeAppraisal({ criteria: [daily], settings: DEFAULT_SETTINGS, metrics: {}, month: "2026-10", absentWeeks: ["2026-10-12"] });
+    const absentDays = d.entries[0].periods.filter((p) => p.absent).map((p) => p.startDate);
+    // Mon 12 – Sun 18 (Sunday belongs to the week before it)
+    assert.deepEqual(absentDays, ["2026-10-12", "2026-10-13", "2026-10-14", "2026-10-15", "2026-10-16", "2026-10-17", "2026-10-18"]);
+
+    const biweekly = { ...weekly, frequency: "biweekly" };
+    const oneWeek = computeAppraisal({ criteria: [biweekly], settings: DEFAULT_SETTINGS, metrics: {}, month: "2026-10", absentWeeks: ["2026-10-05"] });
+    assert.equal(oneWeek.entries[0].periods.filter((p) => p.absent).length, 0);
+    const bothWeeks = computeAppraisal({ criteria: [biweekly], settings: DEFAULT_SETTINGS, metrics: {}, month: "2026-10", absentWeeks: ["2026-10-05", "2026-10-12"] });
+    assert.deepEqual(bothWeeks.entries[0].periods.map((p) => p.absent), [true, false]);
+  });
+
   test("monthly manual criteria keep a single rating", () => {
     const monthly = { ...weekly, frequency: "monthly" };
     const r = computeAppraisal({ criteria: [monthly], settings: DEFAULT_SETTINGS, metrics: {}, month: "2026-10", evaluations: [{ criterionKey: "punctuality", ratingKey: "poor" }] });

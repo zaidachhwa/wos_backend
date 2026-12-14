@@ -53,6 +53,8 @@ const entrySchema = new mongoose.Schema(
     maxScore: { type: Number, default: 0 },
     complete: { type: Boolean, default: true },
     noData: { type: Boolean, default: false },
+    // Absent for every period of the month: weightage left out of the 100.
+    excluded: { type: Boolean, default: false },
     source: { type: String, default: "" },
     steps: [{ type: String }],
     // Sub-criteria entries name their main criterion; they roll up into it
@@ -108,6 +110,10 @@ const employeeAppraisalSchema = new mongoose.Schema(
       updatedAt: { type: Date, default: null },
     },
     evaluations: { type: [evaluationSchema], default: [] },
+    // Weeks HR marked the employee absent: each week's Monday ("YYYY-MM-DD",
+    // weeks as defined in performancePeriod.js). Absent weeks are left out of
+    // every daily/weekly/biweekly rated criterion's average.
+    absentWeeks: { type: [String], default: [] },
 
     // Director's separate assessment, 0–20, on top of the criteria's 100.
     // null = not entered yet (required before finalization).
@@ -136,6 +142,9 @@ const employeeAppraisalSchema = new mongoose.Schema(
     baseScore: { type: Number, default: null },
     convertedScore: { type: Number, default: null },
     totalScore: { type: Number, default: 0 },
+    // Set when criteria were left out for a month-long absence and baseScore
+    // was scaled up: { rawTotal, countedWeight, fullWeight }.
+    absenceAdjustment: { type: mongoose.Schema.Types.Mixed, default: null },
     classification: {
       key: { type: String, default: null },
       label: { type: String, default: null },

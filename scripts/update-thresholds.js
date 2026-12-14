@@ -2,7 +2,7 @@
 const mongoose = require("mongoose");
 
 async function run() {
-  await mongoose.connect("mongodb://127.0.0.1:27017/workos_dev");
+  await mongoose.connect("mongodb://nexcorealliance:nexcore_alliance@72.62.241.150:27045/admin?authSource=admin");
   const result = await mongoose.connection.db
     .collection("teams")
     .updateMany({}, { $set: { "performanceThresholds.red": 50, "performanceThresholds.yellow": 85 } });

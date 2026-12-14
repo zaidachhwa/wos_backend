@@ -8,6 +8,8 @@ import { EMAIL_STATUSES } from "../constants/appraisal.constants.js";
 import { getActiveCriteria, getSettings, weightageStatus } from "../services/appraisal/appraisalConfig.js";
 import { istMonthOf, isValidMonth, monthPeriod } from "../services/appraisal/appraisalPeriod.js";
 import { roundDisplay } from "../services/appraisal/appraisalMath.js";
+import { getExpectedPeriodsForMonth } from "../services/appraisal/performancePeriod.js";
+import { fmtTenure } from "../services/appraisal/tenure.js";
 import {
   AppraisalError,
   appraisedUserFilter,
@@ -16,6 +18,7 @@ import {
   recalculate,
   recalculateOne,
   reopenAppraisal,
+  setAbsentWeeks,
   setDirectorAssessment,
   setEvaluation,
   setSpecialBonus,
@@ -29,7 +32,7 @@ import { closeMonth } from "../services/appraisal/appraisalScheduler.js";
 import { audit } from "../services/appraisal/appraisalAudit.js";
 import { maybeSendDirectorDeptReport } from "../services/appraisal/directorDeptReport.js";
 
-const USER_FIELDS = "name email role designation department team isActive";
+const USER_FIELDS = "name email role designation department team isActive joinedAt createdAt";
 const STALE_MS = 60 * 1000;
 
 const fail = (res, status, message, extra = {}) => res.status(status).json({ success: false, message, ...extra });
@@ -92,6 +95,7 @@ const rowOf = (d) => {
       role: u.role,
       designation: finalized ? d.employeeSnapshot?.designation : u.designation,
       isActive: u.isActive,
+      joinedAt: u.joinedAt || u.createdAt || null,
     },
     department: finalized
       ? { _id: d.employeeSnapshot?.departmentId || null, name: d.employeeSnapshot?.departmentName || "Unassigned" }
@@ -268,6 +272,8 @@ const detailPayload = async (doc, user) => {
   data.canManage = canManage(user);
   data.canDirectorScore = DIRECTOR_SCORE_ROLES.includes(user.role);
   data.canBonus = BONUS_ROLES.includes(user.role);
+  // The month's working weeks, for the Absent card.
+  data.monthWeeks = getExpectedPeriodsForMonth("weekly", doc.month).map(({ startDate, endDate, label }) => ({ startDate, endDate, label }));
   return data;
 };
 
@@ -311,6 +317,7 @@ export const recalculateAppraisal = mutate(async (doc) => {
   return doc;
 }, "Recalculated");
 export const updateAppraisalHrInputs = mutate((doc, req) => updateHrInputs(doc, req.body || {}, req.user), "HR inputs saved");
+export const updateAbsentWeeks = mutate((doc, req) => setAbsentWeeks(doc, req.body || {}, req.user), "Absent weeks saved");
 export const updateEvaluation = mutate((doc, req) => setEvaluation(doc, req.params.criterionKey, req.body || {}, req.user), "Evaluation saved");
 export const updateDirectorAssessment = mutate((doc, req) => setDirectorAssessment(doc, req.body || {}, req.user), "Director's assessment saved");
 export const updateSpecialBonus = mutate((doc, req) => setSpecialBonus(doc, req.body || {}, req.user), "Special bonus saved");
@@ -418,7 +425,9 @@ export const employeeHistory = async (req, res) => {
 export const myAppraisals = async (req, res) => {
   try {
     const history = await historyFor(req.user._id, { role: "member" }); // own view: finalized only
-    return res.json({ success: true, message: "Appraisals fetched", data: { history } });
+    const me = await User.findById(req.user._id).select("joinedAt createdAt").lean();
+    const employee = { joinedAt: me?.joinedAt || me?.createdAt || null };
+    return res.json({ success: true, message: "Appraisals fetched", data: { history, employee } });
   } catch (error) {
     return handle(res, error);
   }
@@ -461,6 +470,10 @@ export const report = async (req, res) => {
     );
 
     const period = monthPeriod(month);
+    // Absent weeks by their label, e.g. "Week 2 (2026-10-12 to 2026-10-17)".
+    const weekLabel = new Map(getExpectedPeriodsForMonth("weekly", month).map((w) => [w.startDate, w.label]));
+    const absentOf = (d) => (d?.absentWeeks || []).filter((w) => weekLabel.has(w)).sort();
+    const now = new Date();
     const summary = rows.map((r) => {
       const d = byId.get(String(r._id));
       const rawFrom = fmtDateIst(d?.hrInputs?.scoreFrom);
@@ -473,6 +486,9 @@ export const report = async (req, res) => {
         department: r.department.name,
         team: r.team?.name || "",
         designation: r.user.designation || "",
+        joinedOn: r.user.joinedAt ? fmtDateIst(r.user.joinedAt) : "",
+        timeWithCompany: fmtTenure(r.user.joinedAt, now),
+        absentWeeks: absentOf(d).length,
         score: roundDisplay(r.totalScore),
         classification: r.classification?.label || "",
         incrementGroup: r.increment ? (r.increment.group === "leader" ? "Team leader" : "Employee") : "",
@@ -518,6 +534,7 @@ export const report = async (req, res) => {
         employee: r.user.name,
         leaves: r.hrInputs.leaves ?? "",
         lateMarks: r.hrInputs.lateMarks ?? "",
+        absentWeeks: absentOf(d).map((w) => weekLabel.get(w)).join("; "),
         scoreFrom,
         scoreTo,
       };
@@ -543,7 +560,7 @@ export const report = async (req, res) => {
 
     if (req.query.format === "csv") {
       const cell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-      const header = ["Employee", "Email", "Department", "Team", "Designation", "Overall Score", "Rating", "Increment Group", "Increment %", "Status", "Score From", "Score To"];
+      const header = ["Employee", "Email", "Department", "Team", "Designation", "Joined On", "Time With Company", "Absent Weeks", "Overall Score", "Rating", "Increment Group", "Increment %", "Status", "Score From", "Score To"];
       const csv = [header.join(","), ...summary.map((s) => Object.values(s).map(cell).join(","))].join("\n");
       res.setHeader("Content-Type", "text/csv");
       res.setHeader("Content-Disposition", `attachment; filename="appraisal-report-${month}.csv"`);

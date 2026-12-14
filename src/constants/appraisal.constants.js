@@ -99,4 +99,5 @@ export const AUDIT_ACTIONS = [
   "scoring_scale_changed",
   "director_assessment_set",
   "special_bonus_set",
+  "absent_weeks_set",
 ];

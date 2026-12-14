@@ -1,7 +1,7 @@
 // Run from wos_backend directory: node scripts/update-thresholds.mjs
 import mongoose from "mongoose";
 
-const MONGODB_URI = "mongodb://127.0.0.1:27017/workos_dev";
+const MONGODB_URI = "mongodb://nexcorealliance:nexcore_alliance@72.62.241.150:27045/admin?authSource=admin";
 
 await mongoose.connect(MONGODB_URI);
 const result = await mongoose.connection.db.collection("teams").updateMany(

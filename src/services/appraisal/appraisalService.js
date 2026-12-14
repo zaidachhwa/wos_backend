@@ -140,7 +140,7 @@ const recalcGroup = async (live, cfg, crit, now, { byDepartment }) => {
     const key = String(doc.user._id || doc.user);
     const metrics = metricsByUser.get(key);
     const applicable = byDepartment ? criteriaForEmployee(crit, userById.get(key) || {}) : crit;
-    const result = computeAppraisal({ criteria: applicable, settings: cfg, metrics, evaluations: doc.evaluations || [], month });
+    const result = computeAppraisal({ criteria: applicable, settings: cfg, metrics, evaluations: doc.evaluations || [], month, absentWeeks: doc.absentWeeks || [] });
     // Criteria (out of 100) + Director (out of 20) → out of 100, + bonus.
     const directorScore = doc.directorAssessment?.score ?? null;
     const final = composeFinalScore({ baseScore: result.totalScore, directorScore, bonusPct: doc.specialBonus?.pct ?? 0 });
@@ -152,6 +152,7 @@ const recalcGroup = async (live, cfg, crit, now, { byDepartment }) => {
     const update = {
       entries: result.entries,
       baseScore: result.totalScore,
+      absenceAdjustment: result.absenceAdjustment,
       convertedScore: final.convertedScore,
       totalScore: final.totalScore,
       classification,
@@ -322,6 +323,25 @@ export const setSpecialBonus = async (doc, { pct, reason }, actor) => {
     before,
     after: { pct: next, reason: doc.specialBonus.reason },
   });
+  return doc;
+};
+
+// Weeks the employee was absent (each week's Monday). Replaces the whole
+// list; every week must belong to the appraisal month.
+export const setAbsentWeeks = async (doc, { weeks }, actor) => {
+  assertEditable(doc);
+  if (!Array.isArray(weeks)) throw new AppraisalError("weeks must be a list of week start dates");
+  const valid = new Set(getExpectedPeriodsForMonth("weekly", doc.month).map((w) => w.startDate));
+  const next = [...new Set(weeks.map(String))].sort();
+  const bad = next.find((w) => !valid.has(w));
+  if (bad) throw new AppraisalError(`${bad} isn't the start of a week in ${doc.month}`);
+  const before = [...(doc.absentWeeks || [])];
+  doc.absentWeeks = next;
+  doc.evaluator = actor._id;
+  await doc.save();
+  const common = { actor, entityType: "appraisal", entityId: doc._id, subject: doc.user, month: doc.month, before: { absentWeeks: before }, after: { absentWeeks: next } };
+  await audit({ ...common, action: "absent_weeks_set" });
+  if (doc.status === "reopened") await audit({ ...common, action: "appraisal_modified_after_reopen" });
   return doc;
 };
 

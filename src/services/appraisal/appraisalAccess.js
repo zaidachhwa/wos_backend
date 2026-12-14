@@ -44,6 +44,7 @@ export const sanitizeAppraisal = (appraisal, user) => {
     maxScore: e.maxScore,
     parentKey: e.parentKey || null,
     hasSubCriteria: Boolean(e.hasSubCriteria),
+    excluded: Boolean(e.excluded),
     frequency: e.frequency || null,
     periods: e.periods,
   }));
