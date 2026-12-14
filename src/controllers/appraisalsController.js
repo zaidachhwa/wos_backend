@@ -463,7 +463,9 @@ export const myAppraisals = async (req, res) => {
       currentDoc: sanitizedCurrent,
     });
 
-    return res.json({ success: true, message: "Appraisals fetched", data: { history, summary } });
+    const me = await User.findById(req.user._id).select("joinedAt createdAt").lean();
+    const employee = { joinedAt: me?.joinedAt || me?.createdAt || null };
+    return res.json({ success: true, message: "Appraisals fetched", data: { history, summary, employee } });
   } catch (error) {
     return handle(res, error);
   }
