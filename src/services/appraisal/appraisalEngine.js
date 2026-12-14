@@ -179,6 +179,19 @@ export const applyScoringMethod = (method, value, params = {}) => {
 export const PERIODIC_FREQUENCIES = ["daily", "weekly", "biweekly"];
 export const isPeriodic = (criterion) => criterion?.type === "manual" && PERIODIC_FREQUENCIES.includes(criterion?.frequency);
 
+const mapFeedbackItems = (rawFeedbacks, optionByKey) =>
+  (rawFeedbacks || []).map((f, i) => {
+    const option = optionByKey.get(f.ratingKey);
+    return {
+      id: f._id ? String(f._id) : String(i),
+      label: f.label || "",
+      ratingKey: option?.key || null,
+      ratingLabel: option?.label || null,
+      pct: option ? roundStore(clamp(Number(option.pct), 0, 100)) : null,
+      comment: f.comment || "",
+    };
+  });
+
 // Weeks HR marked the employee absent (each week's Monday, "YYYY-MM-DD").
 // A period counts as absent when every working week in it is absent: the
 // week itself, the week a day falls in, or both weeks of a fortnight.
@@ -202,9 +215,7 @@ const scorePeriodicRating = (criterion, evaluation, month, base, absentWeeks) =>
   base.source = "HR evaluation";
   base.frequency = criterion.frequency;
   base.periods = getExpectedPeriodsForMonth(criterion.frequency, month).map((p) => {
-    const absent = isAbsentPeriod(criterion.frequency, p, month, absentWeeks);
-    // A rating given before the week was marked absent is ignored: absence wins.
-    const option = absent ? null : optionByKey.get(ratedByStart.get(p.startDate)?.ratingKey);
+    const option = optionByKey.get(ratedByStart.get(p.startDate)?.ratingKey);
     return {
       startDate: p.startDate,
       endDate: p.endDate,
@@ -212,25 +223,14 @@ const scorePeriodicRating = (criterion, evaluation, month, base, absentWeeks) =>
       absent,
       ratingKey: option?.key || null,
       ratingLabel: option?.label || null,
-      pct: option ? roundStore(clamp(Number(option.pct), 0, 100)) : null,
+      pct,
+      comment: saved?.comment || "",
+      complete: pct !== null,
     };
   });
-  const counted = base.periods.filter((p) => !p.absent);
-  const rated = counted.filter((p) => p.pct !== null);
-  for (const p of base.periods) {
-    base.steps.push(`${p.label}: ${p.absent ? "absent — not counted" : p.ratingLabel ? `${p.ratingLabel} = ${pctStr(p.pct)}` : "not rated"}`);
-  }
-  if (!counted.length) {
-    // Absent the whole month: nothing to judge, so this criterion's
-    // weightage is left out of the 100 (see computeAppraisal).
-    base.excluded = true;
-    base.maxScore = 0;
-    base.complete = true;
-    base.ratingLabel = "Absent all month";
-    base.steps.push(`Absent in every period — weightage ${fmt(weight)}% left out of the total`);
-    return base;
-  }
-  base.complete = rated.length === counted.length;
+  const rated = base.periods.filter((p) => p.pct !== null);
+  for (const p of base.periods) base.steps.push(`${p.label}: ${p.ratingLabel ? `${p.ratingLabel} = ${pctStr(p.pct)}` : "not rated"}`);
+  base.complete = rated.length === base.periods.length && rated.length > 0;
   if (!rated.length) {
     base.steps.push("Not rated yet");
     return base;
@@ -243,6 +243,70 @@ const scorePeriodicRating = (criterion, evaluation, month, base, absentWeeks) =>
     `Average = (${rated.map((p) => fmt(p.pct)).join(" + ")}) / ${rated.length} = ${pctStr(base.performancePct)}`,
     `Score = ${fmt(weight)} × ${pctStr(base.performancePct)} = ${fmt(base.score)} / ${fmt(weight)}`
   );
+  return base;
+};
+
+const scoreMultiFeedbackRating = (criterion, evaluation, base) => {
+  const weight = base.weightage;
+  const optionByKey = new Map((criterion.ratingOptions || []).map((o) => [o.key, o]));
+  base.source = "HR evaluation";
+  base.feedbacks = mapFeedbackItems(evaluation.feedbacks, optionByKey);
+  const rated = base.feedbacks.filter((f) => f.pct !== null);
+  base.feedbacks.forEach((f, i) => {
+    const who = f.label || `Feedback ${i + 1}`;
+    const ratingPart = f.ratingLabel ? `${f.ratingLabel} = ${pctStr(f.pct)}` : "not rated";
+    base.steps.push(`${who}: ${ratingPart}${f.comment ? ` — "${f.comment}"` : ""}`);
+  });
+  base.complete = rated.length === base.feedbacks.length && rated.length > 0;
+  if (!rated.length) {
+    base.steps.push("Not rated yet");
+    return base;
+  }
+  base.performancePct = roundStore(rated.reduce((s, f) => s + f.pct, 0) / rated.length);
+  base.score = roundStore((weight * base.performancePct) / 100);
+  if (rated.length === 1 && base.feedbacks.length === 1) {
+    base.ratingKey = rated[0].ratingKey;
+    base.ratingLabel = rated[0].ratingLabel;
+    base.steps.push(`Score = ${fmt(weight)} × ${pctStr(base.performancePct)} = ${fmt(base.score)} / ${fmt(weight)}`);
+  } else {
+    base.ratingLabel = `Avg of ${rated.length} feedback${rated.length === 1 ? "" : "s"}`;
+    base.steps.push(
+      `Average = (${rated.map((f) => fmt(f.pct)).join(" + ")}) / ${rated.length} = ${pctStr(base.performancePct)}`,
+      `Score = ${fmt(weight)} × ${pctStr(base.performancePct)} = ${fmt(base.score)} / ${fmt(weight)}`
+    );
+  }
+  return base;
+};
+
+const scoreMultiFeedbackRating = (criterion, evaluation, base) => {
+  const weight = base.weightage;
+  const optionByKey = new Map((criterion.ratingOptions || []).map((o) => [o.key, o]));
+  base.source = "HR evaluation";
+  base.feedbacks = mapFeedbackItems(evaluation.feedbacks, optionByKey);
+  const rated = base.feedbacks.filter((f) => f.pct !== null);
+  base.feedbacks.forEach((f, i) => {
+    const who = f.label || `Feedback ${i + 1}`;
+    const ratingPart = f.ratingLabel ? `${f.ratingLabel} = ${pctStr(f.pct)}` : "not rated";
+    base.steps.push(`${who}: ${ratingPart}${f.comment ? ` — "${f.comment}"` : ""}`);
+  });
+  base.complete = rated.length === base.feedbacks.length && rated.length > 0;
+  if (!rated.length) {
+    base.steps.push("Not rated yet");
+    return base;
+  }
+  base.performancePct = roundStore(rated.reduce((s, f) => s + f.pct, 0) / rated.length);
+  base.score = roundStore((weight * base.performancePct) / 100);
+  if (rated.length === 1 && base.feedbacks.length === 1) {
+    base.ratingKey = rated[0].ratingKey;
+    base.ratingLabel = rated[0].ratingLabel;
+    base.steps.push(`Score = ${fmt(weight)} × ${pctStr(base.performancePct)} = ${fmt(base.score)} / ${fmt(weight)}`);
+  } else {
+    base.ratingLabel = `Avg of ${rated.length} feedback${rated.length === 1 ? "" : "s"}`;
+    base.steps.push(
+      `Average = (${rated.map((f) => fmt(f.pct)).join(" + ")}) / ${rated.length} = ${pctStr(base.performancePct)}`,
+      `Score = ${fmt(weight)} × ${pctStr(base.performancePct)} = ${fmt(base.score)} / ${fmt(weight)}`
+    );
+  }
   return base;
 };
 
@@ -275,6 +339,8 @@ export const scoreCriterion = (criterion, metrics, evaluation = null, { month, a
   };
 
   if (criterion.scoringMethod === "rating" && month && isPeriodic(criterion)) return scorePeriodicRating(criterion, evaluation, month, base, absentWeeks);
+
+  if (criterion.scoringMethod === "rating" && evaluation?.feedbacks?.length) return scoreMultiFeedbackRating(criterion, evaluation, base);
 
   if (criterion.scoringMethod === "rating") {
     const option = (criterion.ratingOptions || []).find((o) => o.key === evaluation?.ratingKey);
@@ -337,12 +403,12 @@ export const classify = (score, classifications = [], decimals = 0) => {
   const band = classifications.find((c) => rounded >= Number(c.min) && rounded <= Number(c.max));
   return band
     ? {
-        key: band.key,
-        label: band.label,
-        tone: band.tone || "muted",
-        employeeIncrementPct: Number(band.employeeIncrementPct || 0),
-        leaderIncrementPct: Number(band.leaderIncrementPct || 0),
-      }
+      key: band.key,
+      label: band.label,
+      tone: band.tone || "muted",
+      employeeIncrementPct: Number(band.employeeIncrementPct || 0),
+      leaderIncrementPct: Number(band.leaderIncrementPct || 0),
+    }
     : { key: null, label: null, tone: null, employeeIncrementPct: 0, leaderIncrementPct: 0 };
 };
 

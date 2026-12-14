@@ -42,11 +42,13 @@ export const sanitizeAppraisal = (appraisal, user) => {
     performancePct: e.performancePct,
     score: e.score,
     maxScore: e.maxScore,
+    comment: e.type === "manual" ? (e.comment || "") : undefined,
     parentKey: e.parentKey || null,
     hasSubCriteria: Boolean(e.hasSubCriteria),
     excluded: Boolean(e.excluded),
     frequency: e.frequency || null,
     periods: e.periods,
+    feedbacks: e.feedbacks,
   }));
   if (obj.metricsSnapshot) {
     const m = obj.metricsSnapshot;
