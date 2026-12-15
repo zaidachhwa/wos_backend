@@ -36,6 +36,10 @@ export const buildAppraisalEmail = (appraisal, employeeName) => {
   const score = roundDisplay(appraisal.totalScore);
   const areas = band.showImprovementAreas ? appraisal.improvementAreas || [] : [];
   const link = `${appUrl()}/appraisal/${appraisal._id}`;
+  const fmtRatingWithPct = (ratingLabel, pct) => {
+    if (!ratingLabel) return "—";
+    return pct !== null && pct !== undefined ? `${esc(ratingLabel)} (${roundDisplay(pct)}%)` : esc(ratingLabel);
+  };
   const rows = (appraisal.entries || [])
     .map((e) => {
       const mainRow = `<tr><td style="padding:4px 12px 4px ${e.parentKey ? "16px" : "0"};">${e.parentKey ? "↳ " : ""}${esc(e.name)}</td><td style="padding:4px 0;text-align:right;">${roundDisplay(e.score)} / ${roundDisplay(e.maxScore)}${e.ratingLabel ? ` (${esc(e.ratingLabel)})` : ""}</td></tr>`;
@@ -43,12 +47,12 @@ export const buildAppraisalEmail = (appraisal, employeeName) => {
         .filter((p) => p.ratingLabel || p.comment || p.feedbacks?.length)
         .map((p) => {
           const wLabel = p.label?.split(" (")[0] || p.startDate;
-          const mainPeriodRow = `<tr><td style="padding:2px 12px 2px ${e.parentKey ? "28px" : "12px"};font-size:12px;color:#6f6b63;">${esc(wLabel)}${p.comment ? ` — ${esc(p.comment)}` : ""}</td><td style="padding:2px 0;text-align:right;font-size:12px;color:#6f6b63;">${p.ratingLabel ? `${esc(p.ratingLabel)} (${roundDisplay(p.pct)}%)` : "—"}</td></tr>`;
+          const mainPeriodRow = `<tr><td style="padding:2px 12px 2px ${e.parentKey ? "28px" : "12px"};font-size:12px;color:#6f6b63;">${esc(wLabel)}${p.comment ? ` — ${esc(p.comment)}` : ""}</td><td style="padding:2px 0;text-align:right;font-size:12px;color:#6f6b63;">${fmtRatingWithPct(p.ratingLabel, p.pct)}</td></tr>`;
           const subFeedbackRows = (p.feedbacks || [])
             .filter((f) => f.ratingLabel || f.comment)
             .map(
               (f, idx) =>
-                `<tr><td style="padding:2px 12px 2px ${e.parentKey ? "40px" : "24px"};font-size:11px;color:#6f6b63;">↳ ${esc(f.label || `Feedback ${idx + 1}`)}${f.comment ? ` — ${esc(f.comment)}` : ""}</td><td style="padding:2px 0;text-align:right;font-size:11px;color:#6f6b63;">${f.ratingLabel ? `${esc(f.ratingLabel)} (${roundDisplay(f.pct)}%)` : "—"}</td></tr>`
+                `<tr><td style="padding:2px 12px 2px ${e.parentKey ? "40px" : "24px"};font-size:11px;color:#6f6b63;">↳ ${esc(f.label || `Feedback ${idx + 1}`)}${f.comment ? ` — ${esc(f.comment)}` : ""}</td><td style="padding:2px 0;text-align:right;font-size:11px;color:#6f6b63;">${fmtRatingWithPct(f.ratingLabel, f.pct)}</td></tr>`
             )
             .join("");
           return mainPeriodRow + subFeedbackRows;
@@ -58,7 +62,7 @@ export const buildAppraisalEmail = (appraisal, employeeName) => {
         .filter((f) => f.ratingLabel || f.comment)
         .map(
           (f, idx) =>
-            `<tr><td style="padding:2px 12px 2px ${e.parentKey ? "28px" : "12px"};font-size:12px;color:#6f6b63;">${esc(f.label || `Feedback ${idx + 1}`)}${f.comment ? ` — ${esc(f.comment)}` : ""}</td><td style="padding:2px 0;text-align:right;font-size:12px;color:#6f6b63;">${f.ratingLabel ? `${esc(f.ratingLabel)} (${roundDisplay(f.pct)}%)` : "—"}</td></tr>`
+            `<tr><td style="padding:2px 12px 2px ${e.parentKey ? "28px" : "12px"};font-size:12px;color:#6f6b63;">${esc(f.label || `Feedback ${idx + 1}`)}${f.comment ? ` — ${esc(f.comment)}` : ""}</td><td style="padding:2px 0;text-align:right;font-size:12px;color:#6f6b63;">${fmtRatingWithPct(f.ratingLabel, f.pct)}</td></tr>`
         )
         .join("");
       return mainRow + periodRows + feedbackRows;

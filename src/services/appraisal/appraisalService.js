@@ -2,7 +2,7 @@ import AppraisalCriterion from "../../models/AppraisalCriterion.js";
 import EmployeeAppraisal from "../../models/EmployeeAppraisal.js";
 import User from "../../models/User.js";
 import Project from "../../models/Project.js";
-import { EDITABLE_STATUSES, LEADER_ROLES } from "../../constants/appraisal.constants.js";
+import { EDITABLE_STATUSES, LEADER_ROLES, NOT_REQUIRED_RATING_KEY } from "../../constants/appraisal.constants.js";
 import { buildConfigSnapshot, getActiveCriteria, getSettings } from "./appraisalConfig.js";
 import {
   appliesToEmployee,
@@ -372,12 +372,14 @@ export const setEvaluation = async (doc, criterionKey, input, actor) => {
     : null;
   const entry = existing || { criterionKey };
 
+  const isValidRatingKey = (key) =>
+    key === NOT_REQUIRED_RATING_KEY || (criterion.ratingOptions || []).some((o) => o.key === key);
+
   const cleanFeedbacks = (rawList) => {
-    const validKeys = new Set((criterion.ratingOptions || []).map((o) => o.key));
     const cleaned = [];
     for (const raw of (rawList || []).slice(0, 100)) {
       const ratingKey = raw?.ratingKey ? String(raw.ratingKey) : null;
-      if (ratingKey && !validKeys.has(ratingKey)) {
+      if (ratingKey && !isValidRatingKey(ratingKey)) {
         throw new AppraisalError("Invalid rating option for this criterion");
       }
       const label = String(raw?.label || "").trim().slice(0, 120);
@@ -389,13 +391,37 @@ export const setEvaluation = async (doc, criterionKey, input, actor) => {
   };
 
   const isMultiFeedbackInput = criterion.type === "manual" && !isPeriodic(criterion) && Array.isArray(input.feedbacks);
+  const isAllPeriodsInput = criterion.type === "manual" && isPeriodic(criterion) && input.applyToAllPeriods === true;
   const isPeriodInput = criterion.type === "manual" && isPeriodic(criterion) && input.periodStart !== undefined;
-  if (isPeriodInput) {
+  if (isAllPeriodsInput) {
+    if (input.ratingKey !== null && input.ratingKey !== undefined && !isValidRatingKey(input.ratingKey)) {
+      throw new AppraisalError("Invalid rating option for this criterion");
+    }
+    const nextRatingKey = input.ratingKey || null;
+    const expectedPeriods = getExpectedPeriodsForMonth(criterion.frequency, doc.month);
+    const existingByStart = new Map((entry.periodRatings || []).map((r) => [r.startDate, r]));
+    const list = [];
+    for (const period of expectedPeriods) {
+      const prev = existingByStart.get(period.startDate);
+      const comment = prev?.comment || "";
+      if (nextRatingKey || comment.trim()) {
+        list.push({
+          startDate: period.startDate,
+          endDate: period.endDate,
+          label: period.label,
+          ratingKey: nextRatingKey,
+          comment,
+          feedbacks: [],
+        });
+      }
+    }
+    entry.periodRatings = list;
+  } else if (isPeriodInput) {
     // Rate and/or remark one period (week / fortnight / day) of the appraisal month,
     // or save multiple feedbacks for that period.
     const period = getExpectedPeriodsForMonth(criterion.frequency, doc.month).find((p) => p.startDate === input.periodStart);
     if (!period) throw new AppraisalError(`That ${criterion.frequency} period isn't part of ${doc.month}`);
-    if (input.ratingKey !== null && input.ratingKey !== undefined && !(criterion.ratingOptions || []).some((o) => o.key === input.ratingKey)) {
+    if (input.ratingKey !== null && input.ratingKey !== undefined && !isValidRatingKey(input.ratingKey)) {
       throw new AppraisalError("Invalid rating option for this criterion");
     }
     const existingPeriod = (entry.periodRatings || []).find((r) => r.startDate === period.startDate);
@@ -435,7 +461,7 @@ export const setEvaluation = async (doc, criterionKey, input, actor) => {
     entry.ratingKey = cleaned.length === 1 ? cleaned[0].ratingKey : null;
   } else if (criterion.type === "manual") {
     if (input.ratingKey !== undefined) {
-      if (input.ratingKey !== null && !(criterion.ratingOptions || []).some((o) => o.key === input.ratingKey)) {
+      if (input.ratingKey !== null && !isValidRatingKey(input.ratingKey)) {
         throw new AppraisalError("Invalid rating option for this criterion");
       }
       entry.ratingKey = input.ratingKey;
@@ -455,7 +481,7 @@ export const setEvaluation = async (doc, criterionKey, input, actor) => {
       entry.overrideReason = reason.slice(0, 1000);
     }
   }
-  if (!isPeriodInput && !isMultiFeedbackInput && input.comment !== undefined) entry.comment = String(input.comment || "").slice(0, 2000);
+  if (!isAllPeriodsInput && !isPeriodInput && !isMultiFeedbackInput && input.comment !== undefined) entry.comment = String(input.comment || "").slice(0, 2000);
   entry.updatedBy = actor._id;
   entry.updatedAt = new Date();
 

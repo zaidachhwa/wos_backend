@@ -38,7 +38,7 @@ export const recordEvaluation = async ({ employeeId, criterionId, date, rating, 
     throw new Error(`This criterion does not apply to the employee's department, team or position (${targetUser.role})`);
   }
 
-  const validRatings = ["poor", "average", "good"];
+  const validRatings = ["poor", "average", "good", "not_required"];
   if (!validRatings.includes(String(rating).toLowerCase())) {
     throw new Error(`Rating must be one of: ${validRatings.join(", ")}`);
   }
@@ -49,7 +49,7 @@ export const recordEvaluation = async ({ employeeId, criterionId, date, rating, 
 
   const settings = await getSettings();
   const scoringScale = settings.scoringScale || { poor: 25, average: 50, good: 100 };
-  const numericScore = scoringScale[cleanRating] ?? 50;
+  const numericScore = cleanRating === "not_required" ? null : (scoringScale[cleanRating] ?? 50);
 
   let evaluation = await PerformanceEvaluation.findOne({
     employee: employeeId,
@@ -250,21 +250,27 @@ export const calculateMonthlyPerformance = async ({ employeeId, month }) => {
     }
 
     // The month's score is the average of the marked slots (e.g. the weekly
-    // marks of a monthly criterion). Records that match no slot — saved under
-    // older period rules — are only used when no slot is marked at all.
+    // marks of a monthly criterion). Records marked "not_required" count as
+    // completed/recorded, but are excluded from the average.
     const slotMarks = periods.filter((p) => p.evaluation).map((p) => p.evaluation);
-    const scored = slotMarks.length ? slotMarks : recorded;
-    const ratingsCount = { poor: 0, average: 0, good: 0 };
+    const allRecorded = slotMarks.length ? slotMarks : recorded;
+    const ratingsCount = { poor: 0, average: 0, good: 0, not_required: 0 };
+    for (const r of allRecorded) {
+      ratingsCount[r.rating] = (ratingsCount[r.rating] || 0) + 1;
+    }
+    const scored = allRecorded.filter((r) => r.rating !== "not_required");
     let sumScore = 0;
     for (const r of scored) {
-      ratingsCount[r.rating] = (ratingsCount[r.rating] || 0) + 1;
       sumScore += (r.numericScore ?? scoringScale[r.rating] ?? 50);
     }
 
+    const allNotRequired = incomplete.length === 0 && allRecorded.length > 0 && scored.length === 0;
     const avgNumericScore = scored.length ? roundStore(sumScore / scored.length) : null;
-    const averageCalc = scored.length
-      ? `Average of ${scored.length} mark(s): (${scored.map((r) => roundDisplay(r.numericScore ?? scoringScale[r.rating] ?? 50)).join(" + ")}) / ${scored.length} = ${roundDisplay(avgNumericScore)}%`
-      : "No marks recorded yet";
+    const averageCalc = allNotRequired
+      ? "Not Required — excluded from average"
+      : scored.length
+        ? `Average of ${scored.length} mark(s): (${scored.map((r) => roundDisplay(r.numericScore ?? scoringScale[r.rating] ?? 50)).join(" + ")}) / ${scored.length} = ${roundDisplay(avgNumericScore)}%${ratingsCount.not_required ? ` (${ratingsCount.not_required} not required excluded)` : ""}`
+        : "No marks recorded yet";
     const isComplete = incomplete.length === 0 && recorded.length > 0;
 
     return {
@@ -279,6 +285,8 @@ export const calculateMonthlyPerformance = async ({ employeeId, month }) => {
       incompletePeriods: incomplete,
       periods,
       isComplete,
+      excluded: allNotRequired,
+      notRequired: allNotRequired,
       ratingsCount,
       evaluations: recorded,
       avgNumericScore,
@@ -296,16 +304,18 @@ export const calculateMonthlyPerformance = async ({ employeeId, month }) => {
       const subBreakdowns = subs.map(scoreIndividualCriterion);
       const allSubsComplete = subBreakdowns.every((s) => s.isComplete);
 
-      // Weighted score from sub-criteria (normalized by sub-criteria weights)
+      // Weighted score from sub-criteria (normalized by non-excluded sub-criteria weights)
       let weightedSubSum = 0;
       let totalSubWeight = 0;
       for (const s of subBreakdowns) {
+        if (s.excluded) continue;
         totalSubWeight += Number(s.weightage);
         if (s.avgNumericScore !== null) {
           weightedSubSum += (s.avgNumericScore * Number(s.weightage));
         }
       }
 
+      const allExcluded = subBreakdowns.length > 0 && totalSubWeight === 0;
       const mainAvgScore = totalSubWeight > 0 ? roundStore(weightedSubSum / totalSubWeight) : null;
       const criterionScore = mainAvgScore !== null ? roundStore((mainAvgScore * weight) / 100) : 0;
       totalScore += criterionScore;
@@ -318,17 +328,21 @@ export const calculateMonthlyPerformance = async ({ employeeId, month }) => {
         weightage: weight,
         scoreFromSubCriteria: true,
         hasSubCriteria: true,
+        excluded: allExcluded,
+        notRequired: allExcluded && subBreakdowns.every((s) => s.notRequired),
         subCriteria: subBreakdowns,
         avgNumericScore: mainAvgScore,
         score: criterionScore,
-        maxScore: weight,
+        maxScore: allExcluded ? 0 : weight,
         isComplete: allSubsComplete,
-        calculation: `${mainAvgScore !== null ? roundDisplay(mainAvgScore) : "0"}% × ${weight}% weight = ${roundDisplay(criterionScore)} / ${weight}`,
+        calculation: allExcluded
+          ? "Not Required — excluded from average"
+          : `${mainAvgScore !== null ? roundDisplay(mainAvgScore) : "0"}% × ${weight}% weight = ${roundDisplay(criterionScore)} / ${weight}`,
       };
     }
 
     const scored = scoreIndividualCriterion(main);
-    const criterionScore = scored.avgNumericScore !== null ? roundStore((scored.avgNumericScore * weight) / 100) : 0;
+    const criterionScore = !scored.excluded && scored.avgNumericScore !== null ? roundStore((scored.avgNumericScore * weight) / 100) : 0;
     totalScore += criterionScore;
 
     return {
@@ -336,12 +350,17 @@ export const calculateMonthlyPerformance = async ({ employeeId, month }) => {
       hasSubCriteria: false,
       subCriteria: [],
       score: criterionScore,
-      maxScore: weight,
-      calculation: `${scored.avgNumericScore !== null ? roundDisplay(scored.avgNumericScore) : "0"}% × ${weight}% weight = ${roundDisplay(criterionScore)} / ${weight}`,
+      maxScore: scored.excluded ? 0 : weight,
+      calculation: scored.excluded
+        ? "Not Required — excluded from average"
+        : `${scored.avgNumericScore !== null ? roundDisplay(scored.avgNumericScore) : "0"}% × ${weight}% weight = ${roundDisplay(criterionScore)} / ${weight}`,
     };
   });
 
-  const finalTotalScore = roundStore(Math.min(100, Math.max(0, totalScore)));
+  const countedWeight = breakdown.reduce((s, b) => s + (b.excluded ? 0 : Number(b.weightage || 0)), 0);
+  const fullWeight = breakdown.reduce((s, b) => s + Number(b.weightage || 0), 0);
+  const scaledTotal = countedWeight > 0 && countedWeight < fullWeight ? (totalScore * fullWeight) / countedWeight : totalScore;
+  const finalTotalScore = roundStore(Math.min(100, Math.max(0, scaledTotal)));
   const isFullyComplete = missingEvaluations.length === 0 && breakdown.every((b) => b.isComplete);
 
   return {

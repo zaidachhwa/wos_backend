@@ -12,6 +12,18 @@ import { getManagedUserIds } from "../utils/departmentScope.js";
 import { computeProjectProgress } from "../utils/progress.js";
 import { localDay } from "./notificationController.js";
 import { isTaskOverdue } from "../utils/taskDates.js";
+import { buildWorkAnniversaries } from "../services/appraisal/tenure.js";
+
+const ANNIVERSARY_ROLES = ["admin", "head_of_technical_operations", "hr", "director"];
+
+const loadWorkAnniversaries = async (now = new Date()) => {
+  const users = await User.find({ isActive: true })
+    .select("name email role designation department team joinedAt createdAt isActive")
+    .populate("department", "name")
+    .populate("team", "name")
+    .lean();
+  return buildWorkAnniversaries(users, now);
+};
 
 const getAssignedGeneralTasks = async (userId, now = new Date()) => {
   const tasks = await GeneralTask.find({ "assignments.user": userId })
@@ -46,7 +58,7 @@ const dayBounds = (d) => {
 
 const adminDashboard = async (user) => {
   const now = new Date();
-  const [statusCounts, activeUsers, managers, teams, teamCounts, recentActivity, rawGeneralTasks, myGeneralTasks] = await Promise.all([
+  const [statusCounts, activeUsers, managers, teams, teamCounts, recentActivity, rawGeneralTasks, myGeneralTasks, workAnniversaries] = await Promise.all([
     Project.aggregate([{ $group: { _id: "$status", count: { $sum: 1 } } }]),
     User.countDocuments({ isActive: true }),
     User.countDocuments({ role: "manager", isActive: true }),
@@ -58,6 +70,7 @@ const adminDashboard = async (user) => {
     Activity.find().sort("-createdAt").limit(10).populate("actor", "name role"),
     GeneralTask.find().populate("createdBy", "name role").sort({ dueAt: -1 }).limit(10).lean(),
     user?._id ? getAssignedGeneralTasks(user._id, now) : Promise.resolve([]),
+    loadWorkAnniversaries(now),
   ]);
 
   const projectsByStatus = Object.fromEntries(statusCounts.map((s) => [s._id, s.count]));
@@ -88,6 +101,7 @@ const adminDashboard = async (user) => {
     recentActivity,
     generalTasks: myGeneralTasks,
     generalTasksOverview,
+    workAnniversaries,
   };
 };
 
@@ -169,7 +183,10 @@ const managerLikeDashboard = async (user) => {
     };
   });
 
-  const generalTasks = await getAssignedGeneralTasks(user._id, now);
+  const [generalTasks, workAnniversaries] = await Promise.all([
+    getAssignedGeneralTasks(user._id, now),
+    ANNIVERSARY_ROLES.includes(user.role) ? loadWorkAnniversaries(now) : Promise.resolve(null),
+  ]);
 
   return {
     todaySchedule,
@@ -181,6 +198,7 @@ const managerLikeDashboard = async (user) => {
     workload,
     recentActivity,
     generalTasks,
+    ...(workAnniversaries ? { workAnniversaries } : {}),
   };
 };
 

@@ -15,7 +15,7 @@ const performanceEvaluationSchema = new mongoose.Schema(
       month: { type: String, required: true, index: true },
     },
     rating: { type: String, enum: PERFORMANCE_RATINGS, required: true },
-    numericScore: { type: Number, required: true, min: 0, max: 100 },
+    numericScore: { type: Number, default: null, min: 0, max: 100 },
     comment: { type: String, default: "", maxlength: 2000 },
     recordedAt: { type: Date, default: Date.now },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },

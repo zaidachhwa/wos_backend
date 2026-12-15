@@ -119,6 +119,7 @@ const aggregatePointers = (docs) => {
     }
 
     for (const e of doc.entries || []) {
+      if (e.excluded) continue;
       const existing = critMap.get(e.criterionKey) || {
         criterionKey: e.criterionKey,
         name: e.name,

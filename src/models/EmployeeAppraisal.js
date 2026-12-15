@@ -70,6 +70,8 @@ const entrySchema = new mongoose.Schema(
     noData: { type: Boolean, default: false },
     // Absent for every period of the month: weightage left out of the 100.
     excluded: { type: Boolean, default: false },
+    // Marked Not Required (e.g. leave policy when no leave was taken): excluded from average.
+    notRequired: { type: Boolean, default: false },
     source: { type: String, default: "" },
     steps: [{ type: String }],
     // Sub-criteria entries name their main criterion; they roll up into it

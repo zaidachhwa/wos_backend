@@ -19,6 +19,7 @@ import { monthDueForClose, monthPeriod, istMonthOf } from "../../src/services/ap
 import { roundDisplay, roundTo } from "../../src/services/appraisal/appraisalMath.js";
 import { sanitizeAppraisal } from "../../src/services/appraisal/appraisalAccess.js";
 import { buildMyAppraisalSummary } from "../../src/services/appraisal/myAppraisalSummary.js";
+import { anniversaryMilestoneOf, buildWorkAnniversaries, fmtTenure, tenureOf } from "../../src/services/appraisal/tenure.js";
 
 const settings = DEFAULT_SETTINGS;
 const byKey = (key) => DEFAULT_CRITERIA.find((c) => c.key === key);
@@ -774,5 +775,210 @@ describe("multiple feedbacks for a single manual criterion", () => {
     assert.equal(summary.current.remarks.length, 4);
     assert.equal(summary.current.remarks[0].periodLabel, "Week 1 · Member 1");
     assert.equal(summary.current.remarks[3].periodLabel, "Week 2");
+  });
+});
+
+describe("tenure formatting and work anniversaries", () => {
+  test("formats 13 months 14 days as 1 year, 1 month and 14 days and carries on years/months", () => {
+    const asOf = new Date("2026-12-15T06:00:00Z"); // 2026-12-15 IST
+    const joined = new Date("2025-11-01T06:00:00Z"); // 13 months and 14 days ago
+    const t = tenureOf(joined, asOf);
+    assert.deepEqual(t, { years: 1, months: 1, days: 14, totalMonths: 13 });
+    assert.equal(fmtTenure(joined, asOf), "1 year, 1 month and 14 days");
+
+    const twoYears = new Date("2024-12-15T06:00:00Z");
+    assert.equal(fmtTenure(twoYears, asOf), "2 years, 0 months and 0 days");
+
+    const underYear = new Date("2026-07-01T06:00:00Z");
+    assert.equal(fmtTenure(underYear, asOf), "5 months and 14 days");
+  });
+
+  test("identifies completed years and employees completing a year within 4 days", () => {
+    const asOf = new Date("2026-12-15T06:00:00Z");
+    const users = [
+      { _id: "u1", name: "Alice", role: "member", isActive: true, joinedAt: new Date("2025-12-19T06:00:00Z") }, // 4 days to 1 yr
+      { _id: "u2", name: "Bob", role: "member", isActive: true, joinedAt: new Date("2024-12-16T06:00:00Z") }, // 1 day to 2 yrs (completed 1 yr)
+      { _id: "u3", name: "Cara", role: "member", isActive: true, joinedAt: new Date("2025-12-20T06:00:00Z") }, // 5 days (outside 4-day window)
+      { _id: "u4", name: "Dan", role: "member", isActive: true, joinedAt: new Date("2024-12-15T06:00:00Z") }, // 2 years today
+      { _id: "u5", name: "Eve", role: "member", isActive: false, joinedAt: new Date("2025-12-17T06:00:00Z") }, // inactive
+    ];
+
+    const mAlice = anniversaryMilestoneOf(users[0].joinedAt, asOf);
+    assert.equal(mAlice.daysUntilNext, 4);
+    assert.equal(mAlice.nextAnniversaryYears, 1);
+
+    const summary = buildWorkAnniversaries(users, asOf);
+    assert.equal(summary.upcomingCount, 2);
+    assert.deepEqual(
+      summary.upcoming.map((u) => [u.name, u.daysRemaining, u.upcomingYears]),
+      [
+        ["Bob", 1, 2],
+        ["Alice", 4, 1],
+      ]
+    );
+    assert.equal(summary.completedCount, 2);
+    assert.equal(summary.todayCount, 1);
+    assert.deepEqual(
+      summary.completed.map((u) => [u.name, u.completedYears, u.isAnniversaryToday]),
+      [
+        ["Dan", 2, true],
+        ["Bob", 1, false],
+      ]
+    );
+    assert.deepEqual(summary.byYears, [
+      { years: 2, count: 1 },
+      { years: 1, count: 1 },
+    ]);
+  });
+});
+
+describe("Not Required rating option for appraisal pointers", () => {
+  const leavePolicySub = {
+    key: "leave_policy",
+    name: "Following Leave Policy",
+    type: "manual",
+    frequency: "weekly",
+    weightage: 25,
+    scoringMethod: "rating",
+    parentCriterion: "main1",
+    ratingOptions: [
+      { key: "poor", label: "Poor", pct: 25 },
+      { key: "average", label: "Average", pct: 50 },
+      { key: "good", label: "Good", pct: 100 },
+    ],
+  };
+
+  test("excludes Not Required weeks from weekly average without blocking completion", () => {
+    const r = computeAppraisal({
+      criteria: [{ ...leavePolicySub, parentCriterion: null, weightage: 10 }],
+      settings: DEFAULT_SETTINGS,
+      metrics: {},
+      month: "2026-12",
+      evaluations: [
+        {
+          criterionKey: "leave_policy",
+          periodRatings: [
+            { startDate: "2026-12-07", ratingKey: "not_required" },
+            { startDate: "2026-12-14", ratingKey: "good" },
+            { startDate: "2026-12-21", ratingKey: "not_required" },
+            { startDate: "2026-12-28", ratingKey: "good" },
+          ],
+        },
+      ],
+    });
+    const e = r.entries[0];
+    assert.equal(e.complete, true);
+    assert.equal(e.performancePct, 100);
+    assert.equal(e.score, 10);
+    assert.equal(e.ratingLabel, "2/2 rated · 2 not required");
+  });
+
+  test("redistributes sub-criterion weightage when all weeks are Not Required", () => {
+    const main = { _id: "main1", key: "policy_main", name: "Policy & Conduct", type: "manual", weightage: 15, scoringMethod: "rating", scoreFromSubCriteria: true };
+    const sub2 = { ...leavePolicySub, key: "punctuality", name: "Punctuality", frequency: "monthly", weightage: 25 };
+    const sub3 = { ...leavePolicySub, key: "dress_code", name: "Dress Code", frequency: "monthly", weightage: 25 };
+    const sub4 = { ...leavePolicySub, key: "conduct", name: "Conduct", frequency: "monthly", weightage: 25 };
+
+    const r = computeAppraisal({
+      criteria: [main, leavePolicySub, sub2, sub3, sub4],
+      settings: DEFAULT_SETTINGS,
+      metrics: {},
+      month: "2026-12",
+      evaluations: [
+        {
+          criterionKey: "leave_policy",
+          periodRatings: [
+            { startDate: "2026-12-07", ratingKey: "not_required" },
+            { startDate: "2026-12-14", ratingKey: "not_required" },
+            { startDate: "2026-12-21", ratingKey: "not_required" },
+            { startDate: "2026-12-28", ratingKey: "not_required" },
+          ],
+        },
+        { criterionKey: "punctuality", ratingKey: "good" },
+        { criterionKey: "dress_code", ratingKey: "good" },
+        { criterionKey: "conduct", ratingKey: "average" },
+      ],
+    });
+
+    assert.equal(r.complete, true);
+    const leaveEntry = r.entries.find((e) => e.criterionKey === "leave_policy");
+    assert.equal(leaveEntry.excluded, true);
+    assert.equal(leaveEntry.notRequired, true);
+    assert.equal(leaveEntry.maxScore, 0);
+    assert.equal(leaveEntry.ratingLabel, "Not Required");
+
+    // Remaining 3 subs share the full 15 points (5 pts each): 5 + 5 + 2.5 = 12.5 / 15 (83.33%)
+    const mainEntry = r.entries.find((e) => e.criterionKey === "policy_main");
+    assert.equal(mainEntry.score, 12.5);
+    assert.equal(mainEntry.maxScore, 15);
+    assert.equal(roundDisplay(mainEntry.performancePct), 83.33);
+  });
+
+  test("excludes top-level Not Required criterion and scales remaining criteria to 100", () => {
+    const critA = { ...leavePolicySub, key: "leave_policy", parentCriterion: null, frequency: "monthly", weightage: 20 };
+    const critB = { ...leavePolicySub, key: "quality", name: "Quality", parentCriterion: null, frequency: "monthly", weightage: 80 };
+    const r = computeAppraisal({
+      criteria: [critA, critB],
+      settings: DEFAULT_SETTINGS,
+      metrics: {},
+      month: "2026-12",
+      evaluations: [
+        { criterionKey: "leave_policy", ratingKey: "not_required" },
+        { criterionKey: "quality", ratingKey: "good" },
+      ],
+    });
+    assert.equal(r.complete, true);
+    assert.equal(r.totalScore, 100);
+    assert.deepEqual(r.absenceAdjustment, { rawTotal: 80, countedWeight: 80, fullWeight: 100 });
+    assert.equal(r.entries[0].excluded, true);
+    assert.equal(r.entries[0].notRequired, true);
+  });
+
+  test("excludes Not Required items in multi-feedback and all-months summary", () => {
+    const crit = { ...leavePolicySub, key: "feedback", parentCriterion: null, frequency: "monthly", weightage: 10 };
+    const r = computeAppraisal({
+      criteria: [crit],
+      settings: DEFAULT_SETTINGS,
+      metrics: {},
+      evaluations: [
+        {
+          criterionKey: "feedback",
+          feedbacks: [
+            { label: "Lead 1", ratingKey: "good" },
+            { label: "Lead 2", ratingKey: "not_required" },
+          ],
+        },
+      ],
+    });
+    assert.equal(r.entries[0].complete, true);
+    assert.equal(r.entries[0].performancePct, 100);
+    assert.equal(r.entries[0].score, 10);
+
+    const summary = buildMyAppraisalSummary({
+      currentMonth: "2026-12",
+      finalizedDocs: [
+        {
+          _id: "m1",
+          month: "2026-10",
+          status: "finalized",
+          totalScore: 100,
+          baseScore: 100,
+          improvementAreas: [],
+          entries: [{ criterionKey: "leave_policy", name: "Following Leave Policy", score: 3.75, maxScore: 3.75, performancePct: 100, excluded: false }],
+        },
+        {
+          _id: "m2",
+          month: "2026-11",
+          status: "finalized",
+          totalScore: 100,
+          baseScore: 100,
+          improvementAreas: [],
+          entries: [{ criterionKey: "leave_policy", name: "Following Leave Policy", score: 0, maxScore: 0, performancePct: null, excluded: true, notRequired: true }],
+        },
+      ],
+    });
+    assert.equal(summary.allMonths.criteriaAverages[0].monthsCount, 1);
+    assert.equal(summary.allMonths.criteriaAverages[0].avgScore, 3.75);
+    assert.equal(summary.allMonths.criteriaAverages[0].avgPerformancePct, 100);
   });
 });

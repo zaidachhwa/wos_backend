@@ -13,7 +13,8 @@ export const LEADER_ROLES = ["admin", "hr", "director", "manager", "sublead", "t
 
 export const EVALUATION_FREQUENCIES = ["daily", "weekly", "biweekly", "monthly"];
 
-export const PERFORMANCE_RATINGS = ["poor", "average", "good"];
+export const NOT_REQUIRED_RATING_KEY = "not_required";
+export const PERFORMANCE_RATINGS = ["poor", "average", "good", NOT_REQUIRED_RATING_KEY];
 
 // How a criterion turns its metric into a 0–100% performance:
 //   ratio      metric is already a 0..1 ratio (e.g. completion rate)

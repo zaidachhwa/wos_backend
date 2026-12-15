@@ -46,6 +46,7 @@ export const sanitizeAppraisal = (appraisal, user) => {
     parentKey: e.parentKey || null,
     hasSubCriteria: Boolean(e.hasSubCriteria),
     excluded: Boolean(e.excluded),
+    notRequired: Boolean(e.notRequired),
     frequency: e.frequency || null,
     periods: e.periods,
     feedbacks: e.feedbacks,

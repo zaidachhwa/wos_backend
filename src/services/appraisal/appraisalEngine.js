@@ -1,6 +1,8 @@
-import { CRITERION_TYPES, METRICS, SCORING_METHODS, EVALUATION_FREQUENCIES } from "../../constants/appraisal.constants.js";
+import { CRITERION_TYPES, METRICS, NOT_REQUIRED_RATING_KEY, SCORING_METHODS, EVALUATION_FREQUENCIES } from "../../constants/appraisal.constants.js";
 import { clamp, roundDisplay, roundStore, roundTo, toHundredths } from "./appraisalMath.js";
 import { getExpectedPeriodsForMonth, getPeriodBounds } from "./performancePeriod.js";
+
+const NOT_REQUIRED_LABEL = "Not Required";
 
 // The centralized, configuration-driven appraisal calculator. Pure: no DB,
 // no clock — it takes criteria + settings + collected metrics + HR input and
@@ -197,6 +199,17 @@ const isAbsentPeriod = (frequency, period, month, absentWeeks) => {
 
 const mapFeedbackItems = (rawFeedbacks, optionByKey) =>
   (rawFeedbacks || []).map((f, i) => {
+    if (f.ratingKey === NOT_REQUIRED_RATING_KEY) {
+      return {
+        id: f._id ? String(f._id) : String(i),
+        label: f.label || "",
+        ratingKey: NOT_REQUIRED_RATING_KEY,
+        ratingLabel: NOT_REQUIRED_LABEL,
+        pct: null,
+        notRequired: true,
+        comment: f.comment || "",
+      };
+    }
     const option = optionByKey.get(f.ratingKey);
     return {
       id: f._id ? String(f._id) : String(i),
@@ -204,6 +217,7 @@ const mapFeedbackItems = (rawFeedbacks, optionByKey) =>
       ratingKey: option?.key || null,
       ratingLabel: option?.label || null,
       pct: option ? roundStore(clamp(Number(option.pct), 0, 100)) : null,
+      notRequired: false,
       comment: f.comment || "",
     };
   });
@@ -222,25 +236,59 @@ const scorePeriodicRating = (criterion, evaluation, month, base, absentWeeks) =>
     if (!absent && saved?.feedbacks?.length) {
       const feedbacks = mapFeedbackItems(saved.feedbacks, optionByKey);
       const ratedFeedbacks = feedbacks.filter((f) => f.pct !== null);
+      const notReqFeedbacks = feedbacks.filter((f) => f.notRequired);
+      const allNotRequired = feedbacks.length > 0 && notReqFeedbacks.length === feedbacks.length;
+      const complete = feedbacks.length > 0 && feedbacks.every((f) => f.pct !== null || f.notRequired);
+      if (allNotRequired) {
+        return {
+          startDate: p.startDate,
+          endDate: p.endDate,
+          label: p.label,
+          absent: false,
+          notRequired: true,
+          ratingKey: NOT_REQUIRED_RATING_KEY,
+          ratingLabel: NOT_REQUIRED_LABEL,
+          pct: null,
+          comment: saved?.comment || "",
+          feedbacks,
+          complete: true,
+        };
+      }
       const pct = ratedFeedbacks.length
         ? roundStore(ratedFeedbacks.reduce((s, f) => s + f.pct, 0) / ratedFeedbacks.length)
         : null;
       const single = ratedFeedbacks.length === 1 && feedbacks.length === 1;
+      const notReqNote = notReqFeedbacks.length ? ` · ${notReqFeedbacks.length} not required` : "";
       return {
         startDate: p.startDate,
         endDate: p.endDate,
         label: p.label,
         absent: false,
+        notRequired: false,
         ratingKey: single ? ratedFeedbacks[0].ratingKey : null,
         ratingLabel: single
           ? ratedFeedbacks[0].ratingLabel
           : ratedFeedbacks.length
-            ? `Avg of ${ratedFeedbacks.length} feedback${ratedFeedbacks.length === 1 ? "" : "s"}`
+            ? `Avg of ${ratedFeedbacks.length} feedback${ratedFeedbacks.length === 1 ? "" : "s"}${notReqNote}`
             : null,
         pct,
         comment: saved?.comment || "",
         feedbacks,
-        complete: ratedFeedbacks.length === feedbacks.length && ratedFeedbacks.length > 0,
+        complete,
+      };
+    }
+    if (!absent && saved?.ratingKey === NOT_REQUIRED_RATING_KEY) {
+      return {
+        startDate: p.startDate,
+        endDate: p.endDate,
+        label: p.label,
+        absent: false,
+        notRequired: true,
+        ratingKey: NOT_REQUIRED_RATING_KEY,
+        ratingLabel: NOT_REQUIRED_LABEL,
+        pct: null,
+        comment: saved?.comment || "",
+        complete: true,
       };
     }
     const option = absent ? null : optionByKey.get(saved?.ratingKey);
@@ -250,6 +298,7 @@ const scorePeriodicRating = (criterion, evaluation, month, base, absentWeeks) =>
       endDate: p.endDate,
       label: p.label,
       absent,
+      notRequired: false,
       ratingKey: option?.key || null,
       ratingLabel: option?.label || null,
       pct,
@@ -257,32 +306,47 @@ const scorePeriodicRating = (criterion, evaluation, month, base, absentWeeks) =>
       complete: pct !== null,
     };
   });
-  const counted = base.periods.filter((p) => !p.absent);
+  const counted = base.periods.filter((p) => !p.absent && !p.notRequired);
   const rated = counted.filter((p) => p.pct !== null);
+  const notReqCount = base.periods.filter((p) => !p.absent && p.notRequired).length;
+  const absentCount = base.periods.filter((p) => p.absent).length;
   for (const p of base.periods) {
     if (p.absent) {
       base.steps.push(`${p.label}: absent — not counted`);
     } else if (p.feedbacks?.length) {
-      const summary = p.ratingLabel ? `${p.ratingLabel} = ${pctStr(p.pct)}` : "not rated";
+      const summary = p.notRequired
+        ? `${NOT_REQUIRED_LABEL} — excluded from average`
+        : p.ratingLabel
+          ? `${p.ratingLabel} = ${pctStr(p.pct)}`
+          : "not rated";
       base.steps.push(`${p.label}: ${summary}`);
       p.feedbacks.forEach((f, idx) => {
         const who = f.label || `Feedback ${idx + 1}`;
-        const fRating = f.ratingLabel ? `${f.ratingLabel} = ${pctStr(f.pct)}` : "not rated";
+        const fRating = f.notRequired ? `${NOT_REQUIRED_LABEL} — excluded` : f.ratingLabel ? `${f.ratingLabel} = ${pctStr(f.pct)}` : "not rated";
         base.steps.push(`  • ${who}: ${fRating}${f.comment ? ` — "${f.comment}"` : ""}`);
       });
+    } else if (p.notRequired) {
+      base.steps.push(`${p.label}: ${NOT_REQUIRED_LABEL} — excluded from average${p.comment ? ` — "${p.comment}"` : ""}`);
     } else {
       const ratingPart = p.ratingLabel ? `${p.ratingLabel} = ${pctStr(p.pct)}` : "not rated";
       base.steps.push(`${p.label}: ${ratingPart}${p.comment ? ` — "${p.comment}"` : ""}`);
     }
   }
   if (!counted.length) {
-    // Absent the whole month: nothing to judge, so this criterion's
-    // weightage is left out of the 100 (see computeAppraisal).
+    // Absent or Not Required in every period: nothing to judge, so this
+    // criterion's weightage is left out of the 100 (see computeAppraisal).
     base.excluded = true;
     base.maxScore = 0;
     base.complete = true;
-    base.ratingLabel = "Absent all month";
-    base.steps.push(`Absent in every period — weightage ${fmt(weight)}% left out of the total`);
+    if (notReqCount > 0) {
+      base.notRequired = true;
+      base.ratingKey = NOT_REQUIRED_RATING_KEY;
+      base.ratingLabel = NOT_REQUIRED_LABEL;
+      base.steps.push(`Not required in every applicable period — weightage ${fmt(weight)}% left out of the average`);
+    } else {
+      base.ratingLabel = "Absent all month";
+      base.steps.push(`Absent in every period — weightage ${fmt(weight)}% left out of the total`);
+    }
     return base;
   }
   base.complete = counted.every((p) => p.complete);
@@ -290,9 +354,9 @@ const scorePeriodicRating = (criterion, evaluation, month, base, absentWeeks) =>
     base.steps.push("Not rated yet");
     return base;
   }
-  const absentCount = base.periods.length - counted.length;
   base.performancePct = roundStore(rated.reduce((s, p) => s + p.pct, 0) / rated.length);
-  base.ratingLabel = `${rated.length}/${counted.length} rated${absentCount ? ` · ${absentCount} absent` : ""}`;
+  const extras = [absentCount ? `${absentCount} absent` : "", notReqCount ? `${notReqCount} not required` : ""].filter(Boolean);
+  base.ratingLabel = `${rated.length}/${counted.length} rated${extras.length ? ` · ${extras.join(" · ")}` : ""}`;
   base.score = roundStore((weight * base.performancePct) / 100);
   base.steps.push(
     `Average = (${rated.map((p) => fmt(p.pct)).join(" + ")}) / ${rated.length} = ${pctStr(base.performancePct)}`,
@@ -307,24 +371,35 @@ const scoreMultiFeedbackRating = (criterion, evaluation, base) => {
   base.source = "HR evaluation";
   base.feedbacks = mapFeedbackItems(evaluation.feedbacks, optionByKey);
   const rated = base.feedbacks.filter((f) => f.pct !== null);
+  const notReq = base.feedbacks.filter((f) => f.notRequired);
   base.feedbacks.forEach((f, i) => {
     const who = f.label || `Feedback ${i + 1}`;
-    const ratingPart = f.ratingLabel ? `${f.ratingLabel} = ${pctStr(f.pct)}` : "not rated";
+    const ratingPart = f.notRequired ? `${NOT_REQUIRED_LABEL} — excluded` : f.ratingLabel ? `${f.ratingLabel} = ${pctStr(f.pct)}` : "not rated";
     base.steps.push(`${who}: ${ratingPart}${f.comment ? ` — "${f.comment}"` : ""}`);
   });
-  base.complete = rated.length === base.feedbacks.length && rated.length > 0;
+  base.complete = base.feedbacks.length > 0 && base.feedbacks.every((f) => f.pct !== null || f.notRequired);
+  if (base.feedbacks.length > 0 && notReq.length === base.feedbacks.length) {
+    base.excluded = true;
+    base.notRequired = true;
+    base.maxScore = 0;
+    base.ratingKey = NOT_REQUIRED_RATING_KEY;
+    base.ratingLabel = NOT_REQUIRED_LABEL;
+    base.steps.push(`Not required — weightage ${fmt(weight)}% left out of the average`);
+    return base;
+  }
   if (!rated.length) {
     base.steps.push("Not rated yet");
     return base;
   }
   base.performancePct = roundStore(rated.reduce((s, f) => s + f.pct, 0) / rated.length);
   base.score = roundStore((weight * base.performancePct) / 100);
+  const notReqNote = notReq.length ? ` · ${notReq.length} not required` : "";
   if (rated.length === 1 && base.feedbacks.length === 1) {
     base.ratingKey = rated[0].ratingKey;
     base.ratingLabel = rated[0].ratingLabel;
     base.steps.push(`Score = ${fmt(weight)} × ${pctStr(base.performancePct)} = ${fmt(base.score)} / ${fmt(weight)}`);
   } else {
-    base.ratingLabel = `Avg of ${rated.length} feedback${rated.length === 1 ? "" : "s"}`;
+    base.ratingLabel = `Avg of ${rated.length} feedback${rated.length === 1 ? "" : "s"}${notReqNote}`;
     base.steps.push(
       `Average = (${rated.map((f) => fmt(f.pct)).join(" + ")}) / ${rated.length} = ${pctStr(base.performancePct)}`,
       `Score = ${fmt(weight)} × ${pctStr(base.performancePct)} = ${fmt(base.score)} / ${fmt(weight)}`
@@ -366,8 +441,18 @@ export const scoreCriterion = (criterion, metrics, evaluation = null, { month, a
   if (criterion.scoringMethod === "rating" && evaluation?.feedbacks?.length) return scoreMultiFeedbackRating(criterion, evaluation, base);
 
   if (criterion.scoringMethod === "rating") {
-    const option = (criterion.ratingOptions || []).find((o) => o.key === evaluation?.ratingKey);
     base.source = "HR evaluation";
+    if (evaluation?.ratingKey === NOT_REQUIRED_RATING_KEY) {
+      base.excluded = true;
+      base.notRequired = true;
+      base.maxScore = 0;
+      base.complete = true;
+      base.ratingKey = NOT_REQUIRED_RATING_KEY;
+      base.ratingLabel = NOT_REQUIRED_LABEL;
+      base.steps.push(`Rating: ${NOT_REQUIRED_LABEL} — weightage ${fmt(weight)}% left out of the average`);
+      return base;
+    }
+    const option = (criterion.ratingOptions || []).find((o) => o.key === evaluation?.ratingKey);
     if (!option) {
       base.complete = false;
       base.steps.push("Not rated yet");
@@ -480,11 +565,13 @@ const scoreWithSubCriteria = (main, subs, metrics, evalByKey, opts) => {
     });
   };
   let subEntries = scoreSubs(subs);
-  // A sub-criterion the employee was absent for all month hands its share
-  // of the main criterion's points to the others.
+  // A sub-criterion excluded for the month (absent all month or Not Required)
+  // hands its share of the main criterion's points to the others.
   const present = subs.filter((c, i) => !subEntries[i].excluded);
   if (present.length && present.length < subs.length) subEntries = scoreSubs(present);
-  const allAbsent = present.length === 0;
+  const allExcluded = present.length === 0;
+  const allNotRequired = allExcluded && subEntries.every((e) => e.notRequired);
+  const anyNotRequired = subEntries.some((e) => e.notRequired);
   const shared = subEntries.filter((e) => !e.excluded).length;
   const score = roundStore(subEntries.reduce((s, e) => s + (e.score || 0), 0));
   const complete = subEntries.every((e) => e.complete);
@@ -494,14 +581,26 @@ const scoreWithSubCriteria = (main, subs, metrics, evalByKey, opts) => {
       source: "Sum of sub-criteria",
       hasSubCriteria: true,
       score,
-      maxScore: allAbsent ? 0 : weight,
-      ...(allAbsent ? { excluded: true, ratingLabel: "Absent all month" } : {}),
-      performancePct: !allAbsent && complete && weight > 0 ? roundStore((score / weight) * 100) : null,
+      maxScore: allExcluded ? 0 : weight,
+      ...(allExcluded
+        ? {
+            excluded: true,
+            notRequired: allNotRequired,
+            ratingLabel: allNotRequired ? NOT_REQUIRED_LABEL : "Absent all month",
+          }
+        : {}),
+      performancePct: !allExcluded && complete && weight > 0 ? roundStore((score / weight) * 100) : null,
       complete,
       steps: [
-        allAbsent
-          ? `Weightage: ${fmt(weight)}% — absent in every period, left out of the total`
-          : `Weightage: ${fmt(weight)}% — shared by ${shared} sub-criteria${shared < subEntries.length ? ` (${subEntries.length - shared} absent all month)` : ""}`,
+        allExcluded
+          ? allNotRequired
+            ? `Weightage: ${fmt(weight)}% — marked Not Required, left out of the average`
+            : `Weightage: ${fmt(weight)}% — absent in every period, left out of the total`
+          : `Weightage: ${fmt(weight)}% — shared by ${shared} sub-criteria${
+              shared < subEntries.length
+                ? ` (${subEntries.length - shared} ${anyNotRequired ? "excluded / not required" : "absent all month"})`
+                : ""
+            }`,
         ...subEntries.map((e) => `${e.name}: ${fmt(e.score)} / ${fmt(e.maxScore)}${e.ratingLabel ? ` (${e.ratingLabel})` : e.complete ? "" : " (not rated)"}`),
         `Score = ${subEntries.map((e) => fmt(e.score)).join(" + ")} = ${fmt(score)} / ${fmt(weight)}`,
       ],
